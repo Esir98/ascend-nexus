@@ -1,10 +1,53 @@
-# Ascend Nexus
+<h1 align="center"><img src="docs/images/nexus.svg" width="34" height="34" alt=""> Ascend Nexus</h1>
 
-[English](README.en.md) · [集群模板](examples/lab.nexus) · [CSV 样例](examples/nodes.csv) · [采集边界](docs/monitoring.md)
+<p align="center"><strong>在一张拓扑图上看清昇腾 NPU 负载、跨机流量和运行中的容器。</strong></p>
 
-在 Windows 上查看昇腾机房的卡负载、容器、推理服务、UB、UBoE 和 NFS。单文件 EXE 内含 Rust SSH 客户端和网页大屏。设备端使用已有的 Linux 工具，无需安装驻留程序。
+<p align="center">
+  <a href="https://github.com/Esir98/ascend-nexus/releases/latest"><strong>下载 Windows x64</strong></a> ·
+  <a href="#第一次使用">接入设备</a> ·
+  <a href="README.en.md">English</a>
+</p>
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/ub.webp">
+  <img src="docs/images/topology.gif" width="100%" alt="模拟机房中的 UB、UBoE 和 NFS 流量。单击 Server 11 与 Server 12 之间的 UB 连线，右侧展开收发速率、历史曲线和 Prefill 容器。">
+</picture>
+
+<p align="center">模拟演示 · 查看 UB 流量与任务 · <a href="docs/images/ub.webp">高清静态图</a></p>
+
+蓝线表示 **UB**，青线表示 **UBoE / ETH**，紫线表示 **NFS**。以下截图均为模拟数据。接入设备后，只有采到流量的链路才会出现流光。
+
+## 先体验大屏
+
+下载 [Windows 完整包](https://github.com/Esir98/ascend-nexus/releases/download/v1.0/Ascend-Nexus-v1.0.0-windows-x64.zip)，解压并双击 **Ascend-Nexus.exe**。首次启动选择 **先体验演示**，无需连接设备就能切换拓扑、查看单卡指标和压测进度。
+
+![内置演示中的集群拓扑、NPU 利用率、吞吐趋势与三项压测进度](docs/images/demo.webp)
+
+## 排查示例
+
+### 哪张卡的利用率持续偏低？
+
+Server 13 的 5 号卡近 30 秒平均利用率为 **16%**，同组参照为 **69%**。热图用橙色标出这张卡，右侧列出采样次数和所属容器。排查时先核对分片负载和同步等待，单凭利用率差异无法判定硬件故障。
+
+![模拟性能诊断。Server 13 的 5 号卡有慢卡风险，Server 12 的 Decode 服务持续排队，P/D 两端的通信配置有差异。](docs/images/diagnostics.webp)
+
+### 哪个容器在排队？
+
+在业务拓扑里找到 Server 12 的 `decode_blue`。它有 **48 个运行请求、7 个等待请求**，KV 缓存占用 **94%**。对照 Prefill 和 Decode 两端的连接器、链路优先级与吞吐量，再核实实际配对和通信路径。
+
+![模拟业务拓扑。按请求入口、Prefill 和 Decode 查看服务与容器，下方列出并发、排队、吞吐和 KV 指标。](docs/images/services.webp)
+
+### 哪台设备在读共享盘？
+
+点击紫色连线，可以看到 Server 15 正以 **735 MB/s** 读取 Server 19 的共享盘。右侧列出导出目录、挂载点，以及打开文件的容器和进程。速率来自挂载点计数，无法据此确定单个文件的传输量。
+
+![模拟 NFS 读写详情。Server 15 从 Server 19 挂载模型目录，inference_lab 容器打开了权重文件。](docs/images/nfs.webp)
 
 ## 第一次使用
+
+单个 EXE 内含网页大屏和 Rust SSH 客户端。程序通过 SSH 只读采集，设备端使用已有的 Linux 工具，无需安装驻留程序。
+
+[CSV 样例](examples/nodes.csv) · [集群模板](examples/lab.nexus) · [采集边界与排查](docs/monitoring.md)
 
 1. 解压 Windows x64 发布包，双击 **Ascend-Nexus.exe**。浏览器自动打开 [本机大屏](http://127.0.0.1:38647/#fabric)。没有设备时可以点击“先体验演示”。
 2. 填写集群名，在“设备清单”中逐行粘贴 IPv4，或导入 CSV、同事提供的 `.nexus` 文件。相同登录信息可以使用相同凭据组。检查预览中的地址、端口和 UB 配对，再点“保存并配置连接”。
@@ -42,4 +85,3 @@ cargo build --release --locked
 默认生成 `target\release\ascend-nexus.exe`。前端改动后请重新运行 `node build.mjs`。生成的 HTML 仅含演示和空白初始数据。真机测试默认跳过。发布前请检查编译器嵌入的路径、第三方许可文本和压缩包文件清单。
 
 [Apache-2.0](LICENSE) · [第三方组件](THIRD-PARTY-NOTICES.txt) · [版本变化](CHANGELOG.md)
-
