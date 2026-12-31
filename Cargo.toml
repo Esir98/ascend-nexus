@@ -1,0 +1,23 @@
+[package]
+name = "ascend-nexus"
+version = "1.0.0"
+license = "Apache-2.0"
+edition = "2021"
+publish = false
+
+[profile.release]
+opt-level = "s"
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[dependencies]
+russh = { version = "0.67.1", default-features = false, features = ["ring","cipher-aes-ctr","cipher-aes-gcm","kex-ecdh","hash-sha1"] }
+tokio = { version = "1", features = ["rt","time","net","sync","io-util","macros"] }
+serde_json = "1"
+serde = {version="1", features=["derive"]}
+zeroize = { version="1", features=["derive"] }
+windows-sys = {version="0.61", features=["Win32_Storage_Compression","Win32_Security_Credentials","Win32_Foundation","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_Graphics_Gdi","Win32_System_LibraryLoader"]}
+
+

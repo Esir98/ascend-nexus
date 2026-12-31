@@ -1,0 +1,71 @@
+/* Local diagnosis and evidence grid */
+#risk-count{background:#ffb455;color:#261500;border-radius:1rem;padding:1px 5px;font-size:.8rem}
+.dx-page{--edge:#243f61;--dim:#97b5d7;--tint:#6cd8ff;font-size:.98rem;font-variant-numeric:tabular-nums}
+.dx-page small,.dx-page p,.dx-legend{color:var(--dim);font-size:.9rem;line-height:1.55}
+.dx-page p{margin:.7rem 0 0}
+.dx-tiles,.dx-grid,.dx-column,.dx-sides,.dx-heat{display:grid;gap:var(--gutter)}
+.dx-tiles{grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:var(--gutter)}
+.dx-tile{display:grid;grid-template-columns:1fr auto;align-items:center;padding:1rem 1.3rem;gap:.2rem;background:linear-gradient(105deg,#122847,#0a1c33);border:1px solid var(--edge);border-radius:11px}
+.dx-tile b{font-size:1.06rem;font-weight:550;color:#c2dcfc}
+.dx-tile strong{grid-row:span 2;font-size:2rem;color:var(--tint)}
+.dx-grid{grid-template-columns:minmax(0,1.32fr) minmax(0,1fr);align-items:start}
+#actual .dx-block{padding:1.2rem 1.35rem;min-width:0;overflow:visible}
+.dx-page header,.dx-legend,.dx-row{display:flex;align-items:center;gap:.72rem}
+.dx-page header{justify-content:space-between;flex-wrap:wrap;overflow-wrap:anywhere}
+.dx-page h2{font-size:1.18rem;gap:.55rem}
+.dx-page .ico{color:var(--tint)}
+.dx-legend{justify-content:flex-end;margin:.78rem 0 .5rem;gap:.4rem}
+.dx-legend span{margin-right:auto}
+.dx-legend i{width:.68rem;height:.68rem;background:#27b8b0;border-radius:3px}
+.dx-legend i+i{background:#ff9d45;margin-left:.6rem}
+.dx-row{border-bottom:1px solid #1b3350;padding:.39rem 0}
+.dx-row>span{font-size:.88rem;color:#a7c6e9;width:6.35rem;text-align:right}
+.dx-heat{flex:1;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px}
+.dx-heat span{display:flex;gap:.18rem;align-items:center;justify-content:space-around;padding:.47rem .16rem;background:var(--heat);border:1px solid #36649b66;border-radius:5px;font-size:.94rem;font-weight:600}
+.dx-heat span small{font-size:.74rem;color:#b0caea;font-weight:400}
+.dx-heat span.hot{background:#104a52;border-color:#27b8b0}
+.dx-heat span.lag,.dx-warn{--tint:#ffb86a;background:linear-gradient(115deg,#362a26,#1d2331);border-color:#9c6436}
+.dx-heat span.lag,.dx-row .dx-flag,.dx-jump{color:#ffc376}
+.dx-column,.dx-side{min-width:0}
+.dx-none,.dx-pair,.dx-issue{border:1px solid var(--edge);border-radius:8px;margin-top:1rem;padding:.88rem 1rem;background-color:#0b1a31;overflow-wrap:anywhere}
+.dx-none{color:#a4d5f9}
+.dx-pair.dx-warn,.dx-issue{border-color:#995e37}
+.dx-pair b,.dx-issue b{color:var(--tint);font-weight:600}
+.dx-side em{font-style:normal;font-size:.9rem;color:#c4dcf8}
+.dx-side div,.dx-side small,.dx-issue small{display:block;margin-top:.5rem}
+.dx-issue p{color:#e1edff}
+.dx-sides{grid-template-columns:1fr 1fr;margin-top:.72rem;padding:.7rem 0;border-block:1px solid #264363}
+.dx-side:nth-child(2){border-left:1px solid #264363;padding-left:.95rem}
+.dx-side .r-chip{margin-right:.3rem;margin-bottom:.15rem}
+.dx-jump{display:flex;align-items:center;gap:.5rem;margin-bottom:.9rem;padding:.55rem .8rem;border:1px solid #a36637;background:#422c20;border-radius:7px}
+@media(max-width:1320px){
+ .actual .real-nav{margin-left:1.2vw;gap:.08rem}
+ .actual .real-nav button{padding-inline:.46rem}
+ .dx-grid{grid-template-columns:minmax(0,1.45fr) minmax(0,1fr)}
+ .dx-heat span{flex-direction:column;line-height:1;gap:.06rem;padding:.25rem .06rem}
+ .dx-heat span small{line-height:1}
+ .dx-tile{padding:.7rem .85rem}
+}
+@media(max-width:1100px){
+ .actual #clock{display:none}
+ .dx-grid{grid-template-columns:minmax(0,1fr)}
+ .dx-tiles{grid-template-columns:1fr 1fr}
+ .dx-heat span{flex-direction:row;padding:.5rem .1rem}
+}
+@media(max-width:980px){
+ .actual .real-nav{min-width:0;overflow-x:auto;scrollbar-width:none}
+ .actual .real-nav button{padding-inline:.33rem}
+}
+@media(max-width:740px){
+ .dx-heat span{flex-direction:column}
+ .dx-row{flex-wrap:wrap;gap:.25rem}
+ .dx-heat{order:3;flex-basis:100%}
+ .dx-row>span{margin-left:auto}
+ .dx-tile{display:block}
+ .dx-tile strong{display:block;font-size:1.5rem}
+ .dx-sides{grid-template-columns:1fr}
+ .dx-side:nth-child(2){border-left:0;padding-left:0}
+ #actual .dx-block{padding:.8rem}
+ .dx-heat span{font-size:.8rem}
+ .dx-legend{flex-wrap:wrap}
+}

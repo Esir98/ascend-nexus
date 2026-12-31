@@ -1,0 +1,168 @@
+#drawer {
+  --pad: clamp(16px, 3vw, 26px);
+  margin: 0 0 0 auto;
+  inset: 0;
+  padding: 0;
+  width: min(548px, 100vw);
+  max-width: 100%;
+  height: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  border: 0;
+  border-left: 1px solid #304260;
+  background: #0b1220;
+  color: var(--text);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  box-shadow: -18px 0 72px #0007;
+}
+#drawer[open] {display:flex; flex-direction:column; animation:dr-enter .22s cubic-bezier(.2,.82,.32,1)}
+#drawer::backdrop {background:#03091499; backdrop-filter:blur(3px)}
+@keyframes dr-enter {from {transform:translateX(80px); opacity:.3}}
+html:has(#drawer[open]) {overflow:hidden}
+#drawer .dr-top {
+  display:flex;
+  align-items:center;
+  gap:14px;
+  padding:21px var(--pad);
+  border-bottom:1px solid var(--line);
+  background:radial-gradient(ellipse at 8% -70%, color-mix(in srgb, var(--accent) 23%, transparent),transparent 76%), #10192a;
+}
+#drawer .dr-glyph {
+  display:grid;
+  place-items:center;
+  width:44px;
+  height:44px;
+  flex-shrink:0;
+  color:var(--accent);
+  background:color-mix(in srgb,var(--accent) 12%,transparent);
+  border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);
+  border-radius:12px;
+  font-size:25px;
+}
+#drawer h2,#drawer h3,#drawer .dr-link,#drawer .dr-note,#drawer .dr-row,
+#drawer .dr-ub,#drawer .dr-action,#drawer .dr-host {display:flex; align-items:center; gap:9px}
+#drawer h2 {font-size:21px; font-weight:650; letter-spacing:.1px; line-height:1.25}
+#drawer h2 .status {font-size:12px; font-weight:500}
+#drawer .dr-sub,#drawer .dr-sim {color:var(--muted); font-size:12px; font-weight:400}
+#drawer .dr-sub {display:block; margin-top:4px; line-height:1.35}
+#drawer .dr-sim {margin-left:auto}
+#drawer .dr-close {display:grid; place-items:center; width:32px; height:32px; color:#acbcd2; font-size:19px; border-radius:7px}
+#drawer .dr-close:hover {color:white; background:#ffffff12}
+#drawer .dr-scroll {
+  flex:1;
+  min-height:0;
+  overflow:auto;
+  overscroll-behavior:contain;
+  padding:20px var(--pad) calc(30px + env(safe-area-inset-bottom));
+  scrollbar-width:thin;
+  scrollbar-color:#304362 transparent;
+}
+#drawer section {margin-top:22px}
+#drawer .dr-heading {display:flex; align-items:center; justify-content:space-between; min-height:24px; margin-bottom:11px; color:var(--muted); font-size:12px}
+#drawer h3 {color:var(--text); font-size:15px; font-weight:600}
+#drawer h3 .ico {color:var(--blue); font-size:18px}
+#drawer .dr-link {color:#75b4ff; font-weight:500; font-size:13px; gap:2px; padding:4px 0}
+#drawer .dr-link:hover {color:#bcdcff}
+#drawer .dr-surface,#drawer .dr-table {
+  background:linear-gradient(112deg,#121e32,#101a2b);
+  border:1px solid var(--line);
+  border-radius:12px;
+  padding:15px 17px;
+}
+#drawer .dr-summary {display:flex; text-align:center; align-items:center; padding:15px 0}
+#drawer .dr-summary > div {flex:1; line-height:1.2; color:var(--muted); font-size:12px}
+#drawer .dr-summary > div + div {border-left:1px solid #29364b}
+#drawer .dr-summary strong {display:block; color:var(--text); margin-top:6px; font-size:23px; font-weight:600}
+#drawer .dr-summary small {font-size:12px; font-weight:400; margin-left:3px; color:#a4b4cc}
+#drawer .dr-table {padding:0; overflow:hidden; background:#0f192b}
+#drawer table {width:100%; border-collapse:collapse; font-size:13px; line-height:1.35; white-space:nowrap}
+#drawer th,#drawer td {padding:8px 10px; text-align:right; border:0; color:#d7e3f8; font-weight:500}
+#drawer th:last-child,#drawer td:last-child {padding-right:17px}
+#drawer th:first-child {text-align:left; padding-left:17px}
+#drawer th:nth-child(2),#drawer th:nth-child(3) {width:28%; text-align:left}
+#drawer thead th {font-size:12px; color:var(--muted); background:#162338; font-weight:400}
+#drawer tbody tr {border-top:1px solid #1c2a40}
+#drawer tbody tr:hover {background:#172844}
+#drawer tbody .dot {display:inline-block; width:6px; height:6px; background:currentColor; margin-right:8px; vertical-align:2px}
+#drawer .dr-gauge {display:grid; align-items:center; grid-template-columns:1fr 35px; gap:5px}
+#drawer .dr-track {display:block; flex:1; height:5px; border-radius:5px; background:#243550; overflow:hidden}
+#drawer .dr-track i {display:block; height:100%; background:linear-gradient(90deg,#3379f6,#55b5ff); transform-origin:left; border-radius:inherit; transition:transform .42s}
+#drawer .dr-hbm .dr-track i {background:linear-gradient(90deg,#0cb39c,#3eded0)}
+#drawer .dr-end {margin-left:auto; text-align:right; color:var(--muted)}
+#drawer .dr-row strong,#drawer .dr-host strong {font-size:15px; font-weight:600}
+#drawer .dr-row .dr-end {font-size:13px}
+#drawer .dr-chip {font-size:11px; color:#8ec2ff; padding:2px 7px; background:#295ca24d; border-radius:4px}
+#drawer .dr-mini {padding:0; margin:16px 0 1px}
+#drawer .dr-mini strong {font-size:17px}
+#drawer .dr-ub,#drawer .dr-action {width:100%; border-top:1px solid var(--line); margin-top:15px; padding:12px 0 0; color:#90bdff; font-size:13px}
+#drawer .dr-ub code {margin-left:auto; font:12px Consolas,monospace; color:#48dcba}
+#drawer .dr-action {color:#c0a3ff}
+#drawer .dr-action .dr-track i {background:linear-gradient(90deg,#7758f5,#c692ff)}
+#drawer .dr-action:hover {color:white}
+#drawer .dr-action .ico,#drawer .dr-ub .ico {font-size:16px}
+#drawer .dr-list {padding:0 17px}
+#drawer .dr-list .dr-row {padding:12px 0}
+#drawer .dr-list .dr-row + .dr-row {border-top:1px solid var(--line)}
+#drawer .dr-list strong {font-size:14px; font-weight:500}
+#drawer .dr-ok {color:#36d9b0; font-size:13px}
+#drawer .dr-progress .dr-row {color:var(--muted); font-size:13px}
+#drawer .dr-progress .dr-row strong {color:var(--text); font-size:19px}
+#drawer .dr-progress .dr-row b {font-size:22px; color:var(--task); font-weight:600}
+#drawer .dr-progress .dr-track {height:7px; margin:14px 0 10px}
+#drawer .dr-progress .dr-track i {background:linear-gradient(90deg,color-mix(in srgb,var(--task) 64%,#152357),var(--task))}
+#drawer .dr-params {display:grid; grid-template-columns:1fr 1fr; gap:16px 28px; margin:0}
+#drawer .dr-params div {display:flex; justify-content:space-between; gap:6px; font-size:13px}
+#drawer dt {color:var(--muted)}
+#drawer dd {margin:0; color:#dde7f8; font-weight:500}
+#drawer .dr-host {width:100%; text-align:left; padding:12px 16px}
+#drawer .dr-host:hover {border-color:#3b629a}
+#drawer .dr-host > .ico {color:var(--muted)}
+#drawer .dr-note {align-items:flex-start; font-size:13px; color:#a5c8f3; background:#142442; border-radius:9px; line-height:1.65; padding:11px 14px; margin-top:10px}
+#drawer .dr-note .ico {font-size:16px; margin-top:3px; flex-shrink:0}
+#drawer .dr-events {font-size:13px; color:var(--muted); line-height:1.6}
+#drawer .dr-events > div {display:flex; gap:9px; align-items:baseline; padding:6px 0}
+#drawer .dr-events span {color:#c7d6eb; overflow-wrap:anywhere}
+#drawer .dr-events i {line-height:1; font-size:15px; color:var(--blue); align-self:flex-start; margin-top:3px}
+#drawer .dr-events .dr-check {color:#36d9b0}
+#drawer .dr-events .dr-warn {color:#efb65a}
+#drawer .dr-offline {text-align:center; border:1px solid #73503075; color:#ebae64; background:#442d192e; padding:40px 6px; border-radius:12px}
+#drawer .dr-offline .ico {font-size:36px; margin-inline:auto}
+#drawer .dr-offline strong {display:block; font-size:17px; margin:12px 0 10px}
+#drawer .dr-offline p {color:#b7c5db; line-height:1.85; font-size:13px}
+@media (max-height: 780px) {
+  #drawer .dr-top {padding-block:15px}
+  #drawer .dr-scroll {padding-top:15px}
+  #drawer section {margin-top:16px}
+  #drawer .dr-heading {margin-bottom:8px}
+  #drawer th,#drawer td {padding-block:6px}
+}
+@media (max-width: 490px) {
+  #drawer .dr-top {gap:10px}
+  #drawer .dr-sim {display:none}
+  #drawer .dr-close {margin-left:auto}
+  #drawer .dr-summary strong {font-size:18px}
+  #drawer .dr-summary small {font-size:11px}
+  #drawer th,#drawer td {padding-inline:5px; font-size:12px}
+  #drawer th:first-child {padding-left:9px}
+  #drawer th:last-child,#drawer td:last-child {padding-right:9px}
+  #drawer .dr-gauge {grid-template-columns:1fr 30px; gap:3px}
+  #drawer .dr-params {gap:12px 16px}
+  #drawer .dr-params div {flex-direction:column; gap:3px}
+  #drawer .dr-ub {font-size:12px; flex-wrap:wrap}
+  #drawer .dr-ub code {font-size:11px}
+  #drawer .dr-progress .dr-row {font-size:12px; gap:4px; flex-wrap:wrap}
+  #drawer .dr-progress .dr-row .dr-end {font-size:12px}
+}
+@media (max-width:370px) {
+  #drawer {--pad:11px}
+  #drawer .dr-glyph {display:none}
+  #drawer .dr-row {flex-wrap:wrap}
+  #drawer .dr-surface:not(.dr-summary) {padding-inline:11px}
+  #drawer .dr-summary strong {font-size:16px}
+}
+@media (prefers-reduced-motion:reduce) {
+  #drawer[open] {animation:none}
+  #drawer .dr-track i {transition:none}
+}

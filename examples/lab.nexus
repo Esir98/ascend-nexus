@@ -1,0 +1,83 @@
+{
+  "format": 1,
+  "name": "Lab · Demo",
+  "nodes": [
+    {
+      "id": 11,
+      "host": "192.0.2.11",
+      "port": 22,
+      "group": "team-a",
+      "name": "Prefill A",
+      "rack": "Rack 1",
+      "color": "#43c7f5"
+    },
+    {
+      "id": 12,
+      "host": "192.0.2.12",
+      "port": 22,
+      "group": "team-a",
+      "name": "Prefill B",
+      "rack": "Rack 1",
+      "color": "#43c7f5"
+    },
+    {
+      "id": 21,
+      "host": "198.51.100.11",
+      "port": 2222,
+      "group": "team-b",
+      "name": "Decode A",
+      "rack": "Rack 2",
+      "color": "#a792ff"
+    },
+    {
+      "id": 22,
+      "host": "198.51.100.12",
+      "port": 2222,
+      "group": "team-b",
+      "name": "Decode B",
+      "rack": "Rack 2",
+      "color": "#a792ff"
+    }
+  ],
+  "pairs": [
+    [
+      11,
+      12
+    ],
+    [
+      21,
+      22
+    ]
+  ],
+  "assets": [
+    {
+      "name": "Storage",
+      "kind": "nas",
+      "members": [
+        11,
+        12,
+        21,
+        22
+      ],
+      "host": "203.0.113.9"
+    },
+    {
+      "name": "Switch A",
+      "kind": "switch",
+      "members": [
+        11,
+        12,
+        21,
+        22
+      ],
+      "host": ""
+    }
+  ],
+  "positions": {},
+  "limits": {
+    "busy": 90,
+    "memory": 95,
+    "kv": 90,
+    "peer": 60
+  }
+}

@@ -1,0 +1,11 @@
+/target/
+/Ascend-Nexus.html
+/Ascend-Nexus.exe
+/node_modules/
+*.nexus
+!examples/lab.nexus
+latest.json
+clusters.json
+compat.json
+*.png
+*.log

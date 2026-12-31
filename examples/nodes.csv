@@ -1,0 +1,5 @@
+host,port,group,name,rack
+192.0.2.11,22,team-a,Prefill A,Rack 1
+192.0.2.12,22,team-a,Prefill B,Rack 1
+198.51.100.11,2222,team-b,Decode A,Rack 2
+198.51.100.12,2222,team-b,Decode B,Rack 2
