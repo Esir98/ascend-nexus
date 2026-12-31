@@ -197,3 +197,8 @@ body.actual{
   .cells{margin-top:3px;height:4px}
  }
 }
+@media(max-width:460px){
+ #actual .kpi:nth-child(n+3) .kpi-name .ico{display:none}
+ #actual .kpi:nth-child(n+3){padding-inline:.48rem}
+ #actual .kpi:nth-child(n+3) .kpi-name{font-size:clamp(10px,2.85vw,12px)}
+}

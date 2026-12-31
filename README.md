@@ -3,21 +3,26 @@
 <p align="center"><strong>在一张拓扑图上看清昇腾 NPU 负载、跨机流量和运行中的容器。</strong></p>
 
 <p align="center">
+  <a href="https://esir98.github.io/ascend-nexus/"><strong>▶ Live Demo · 在线体验</strong></a> ·
   <a href="https://github.com/Esir98/ascend-nexus/releases/latest"><strong>下载 Windows x64</strong></a> ·
   <a href="#第一次使用">接入设备</a> ·
   <a href="README.en.md">English</a>
 </p>
 
+<a href="https://esir98.github.io/ascend-nexus/">
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/ub.webp">
   <img src="docs/images/topology.gif" width="100%" alt="模拟机房中的 UB、UBoE 和 NFS 流量。单击 Server 11 与 Server 12 之间的 UB 连线，右侧展开收发速率、历史曲线和 Prefill 容器。">
 </picture>
+</a>
 
 <p align="center">模拟演示 · 查看 UB 流量与任务 · <a href="docs/images/ub.webp">高清静态图</a></p>
 
 蓝线表示 **UB**，青线表示 **UBoE / ETH**，紫线表示 **NFS**。以下截图均为模拟数据。接入设备后，只有采到流量的链路才会出现流光。
 
 ## 先体验大屏
+
+[**打开 Live Demo**](https://esir98.github.io/ascend-nexus/)，浏览器直接进入 9 台模拟服务器、72 张卡的机房。点击 Server 11 和 Server 12 之间的蓝色连线，再点 **时间回溯** 查看流量变化。数据由浏览器生成，无需下载、登录或接入设备。
 
 下载 [Windows 完整包](https://github.com/Esir98/ascend-nexus/releases/download/v1.0/Ascend-Nexus-v1.0.0-windows-x64.zip)，解压并双击 **Ascend-Nexus.exe**。首次启动选择 **先体验演示**，无需连接设备就能切换拓扑、查看单卡指标和压测进度。
 
@@ -83,5 +88,7 @@ cargo build --release --locked
 ~~~
 
 默认生成 `target\release\ascend-nexus.exe`。前端改动后请重新运行 `node build.mjs`。生成的 HTML 仅含演示和空白初始数据。真机测试默认跳过。发布前请检查编译器嵌入的路径、第三方许可文本和压缩包文件清单。
+
+运行 `node build.mjs --demo` 可在 `target/pages/` 生成独立模拟站，再运行 `node checks/demo.cjs` 验证演示数据与构建产物。
 
 [Apache-2.0](LICENSE) · [第三方组件](THIRD-PARTY-NOTICES.txt) · [版本变化](CHANGELOG.md)

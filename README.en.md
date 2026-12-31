@@ -3,21 +3,26 @@
 <p align="center"><strong>See Ascend NPU load, network traffic and the containers behind each workload on one map.</strong></p>
 
 <p align="center">
+  <a href="https://esir98.github.io/ascend-nexus/"><strong>▶ Live Demo</strong></a> ·
   <a href="https://github.com/Esir98/ascend-nexus/releases/latest"><strong>Download (x64)</strong></a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="README.md">简体中文</a>
 </p>
 
+<a href="https://esir98.github.io/ascend-nexus/">
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/ub.webp">
   <img src="docs/images/topology.gif" width="100%" alt="Simulated UB, UBoE and NFS traffic. Selecting the UB link between Server 11 and Server 12 opens port rates, a history chart and the Prefill container.">
 </picture>
+</a>
 
 <p align="center">Demo · UB traffic and tasks · <a href="docs/images/ub.webp">View still image</a></p>
 
 All previews use synthetic data. On a connected cluster, pulses appear only when the collector measures traffic. Blue lines show UB, teal lines show UBoE / Ethernet and purple lines show NFS.
 
 ## Try the demo
+
+[**Open Live Demo**](https://esir98.github.io/ascend-nexus/) to explore 9 simulated servers and 72 NPUs directly in your browser. Select the blue link between Server 11 and Server 12, then try **时间回溯** to replay traffic. The page generates every sample locally and never connects to your devices.
 
 Download the [Windows bundle](https://github.com/Esir98/ascend-nexus/releases/download/v1.0/Ascend-Nexus-v1.0.0-windows-x64.zip), extract it and run **Ascend-Nexus.exe**. Choose **先体验演示** to explore the map, per-card readings and benchmark progress without connecting a server. The interface is in Simplified Chinese.
 
@@ -81,5 +86,7 @@ cargo build --release --locked
 ~~~
 
 The default output is `target\release\ascend-nexus.exe`. Regenerate the frontend after UI changes. Live inventory tests are opt-in.
+
+Build the standalone demo with `node build.mjs --demo` and run `node checks/demo.cjs` to verify it. The generated site in `target/pages/` contains the simulation only.
 
 [Apache-2.0](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.txt)

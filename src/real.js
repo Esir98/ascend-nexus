@@ -1,7 +1,6 @@
 // Measurements never fall back to the simulation. Every row belongs to one dated sample.
 function startReal(){
-  const base='http://127.0.0.1:38647';
-  const local=location.origin===base;
+  const feed=window.nexusFeed,local=feed.active;
   const esc=s=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
   const status={ok:'已连接',pending:'待核验指纹',auth:'认证失败',hostkey:'主机指纹不符',timeout:'连接超时',ssh:'SSH 未连接',banner:'SSH 握手失败',probe:'采集失败',local:'本机凭据不可用',new:'待检测',error:'未核实'};
   const offline=h=>['timeout','ssh','banner'].includes(h.status);
@@ -195,8 +194,7 @@ function startReal(){
     for(const node of main.querySelectorAll('.anchor .r-rack'))node.parentElement.classList.toggle('muted',![s.a,s.b].includes(node.dataset.host));
   }
   async function historyFetch(id){
-    const r=await fetch('/api/history/'+id,{headers,cache:'no-store',signal:AbortSignal.timeout(4000)});
-    if(!r.ok)throw Error('history');return r.json();
+    return feed.history(id);
   }
   function toast(msg){
     const el=$('#history-open');if(!el)return;
@@ -403,7 +401,7 @@ function startReal(){
     $$('.real-nav button').forEach(b=>b.classList.toggle('active',b.dataset.section===section));
     const sampled=snapshot.time>0,completed=hosts.filter(h=>h.d).length;
     const message=unavailable||(!local?'离线预览 · 点击进入演示或启动 EXE':
-      busy?(sampled?'正在检测 · 以下为上次结果':'正在检测设备'):updated?'最近采集':'正在连接检测端');
+      busy?(sampled?'正在检测 · 以下为上次结果':'正在检测设备'):updated?(feed.label||'最近采集'):'正在连接检测端');
     const scroll=Array.from(main.querySelectorAll('.scroll'),node=>[node.scrollTop,node.scrollLeft]);
     const paused=local&&hosts.filter(h=>h.status==='auth').map(h=>'.'+h.id);
     const note=paused.length?'认证失败，已暂停自动登录 '+paused.join('、')+' · 核对凭据后点击“检测设备”重试':
@@ -411,7 +409,7 @@ function startReal(){
     main.classList.toggle('connected',local&&!replay&&updated&&!unavailable&&!!completed);
     main.innerHTML=`<div class="r-top"><div class="r-clock">${icon('clock')}<b>${message}</b><time>${human(snapshot.time)}</time>${warning()}
       ${local?'<span id="cadence"></span>':''}${saved?'':tag('保存失败 · 仅内存可用','amber')}</div>
-      <div class="r-actions">${local&&cfg.cluster()?cfg.controls():""}${local?`<button id="history-open" class="real-btn">${icon('clock')}时间回溯</button><button id="scan" class="r-primary" ${busy?'disabled':''}>${icon('radio')}${busy?'检测中…':'检测设备'}</button>`:
+      <div class="r-actions">${local&&cfg.cluster()?cfg.controls():""}${local?`<button id="history-open" class="real-btn">${icon('clock')}时间回溯</button>${feed.detect?`<button id="scan" class="r-primary" ${busy?'disabled':''}>${icon('radio')}${busy?'检测中…':'检测设备'}</button>`:''}`:
       '<button class="real-btn" id="open-service">如何重新检测</button>'}</div></div>
       ${section==='fleet'?top()+fleet():section==='business'?op.appFlow(hosts,diagnosis.notice(details)):section==='diagnostics'?diagnosis.view(details):section==='storage'?storage():section==='fabric'?links():taskPage()}
       <div class="r-foot"><span>${icon('info')}${replay?'历史帧 · '+human(snapshot.time)+'　'+esc(historyRows[cursor]?.events.join(' · ')||''):(section==='fleet'&&!unavailable&&completed&&!paused.length?'点连线查看传输，单击机柜聚焦，双击查看端口。虚线表示推断或待核实。':note)}</span>
@@ -426,7 +424,7 @@ function startReal(){
     main.querySelectorAll('.scroll').forEach((node,i)=>{
       if(scroll[i]) [node.scrollTop,node.scrollLeft]=scroll[i];
     });
-    $('#manage-devices').disabled=busy||replay;
+    if($('#manage-devices'))$('#manage-devices').disabled=busy||replay;
     if(local&&!replay)cfg.bind(main,hosts,groups,stores,busy);
     if($('#history-open'))$('#history-open').onclick=()=>loadIndex(true);
     if($('#scan'))$('#scan').onclick=scan;
@@ -435,15 +433,14 @@ function startReal(){
   function how(){
     dialog.innerHTML=`<div class="rd-top"><h2>连接本机检测端</h2><button data-dismiss class="icon-button" aria-label="关闭">${icon('close')}</button></div>
     <div class="rd-help"><p>本地 HTML 仅提供模拟演示。连接设备所在网络后，双击同目录下的 <b>Ascend-Nexus.exe</b>，启动后自动检测，卡指标每 2 秒采集一次。</p>
-    <p>如果检测端已经运行，可直接打开 <a href="${base}/#fabric">本机大屏</a>。</p></div>`;
+    <p>如果检测端已经运行，可直接打开 <a href="${feed.base}/#fabric">本机大屏</a>。</p></div>`;
     dialog.showModal();dialog.querySelector('[data-dismiss]').onclick=()=>dialog.close();
   }
   dialog.onclick=e=>{if(e.target===dialog&&e.clientX<dialog.getBoundingClientRect().left)dialog.close()};
-  const headers={'X-Nexus-Scan':'1'};
   function tick(){
     const el=$('#cadence');
     if(!el)return;
-    const msg=unavailable?'等待恢复':busy?'正在连接':'卡指标 '+interval+'s · 服务 / NFS 10s · 链路 60s';
+    const msg=unavailable?'等待恢复':busy?'正在连接':feed.hint||'卡指标 '+interval+'s · 服务 / NFS 10s · 链路 60s';
     if(el.textContent!==msg)el.textContent=msg;
   }
   const textOnly=(node,val)=>{if(node&&node.textContent!==String(val))node.textContent=val};
@@ -482,12 +479,11 @@ function startReal(){
   window.inventoryChanged=rows=>{snapshot={time:0,hosts:[]};selected=null;locked=portId="";zoom=1;revision=0;updated=false;historyRows=[];applyRows(rows);draw()};
   async function poll(){
     if(polling||replay)return;
+    if(feed.simulated&&document.hidden){clearTimeout(timer);timer=setTimeout(poll,3000);return}
     polling=true;
     clearTimeout(timer);
     try{
-      const res=await fetch('/api/state/'+revision,{headers,cache:'no-store',signal:AbortSignal.timeout(5000)});
-      if(!res.ok)throw Error();
-      const state=await res.json();
+      const state=await feed.state(revision);
       if(replay||state.rows?.rev<cfg.version())return;
       const error=state.failed?'采集进程异常 · 仅显示历史记录':'';
       const active=manual||state.busy;
@@ -515,19 +511,18 @@ function startReal(){
       }
     }catch{
       if(replay)return;
-      const message='检测端离线 · 仅显示历史记录，请启动 EXE';
+      const message=feed.error||'检测端离线 · 仅显示历史记录，请启动 EXE';
       if(unavailable!==message){busy=false;unavailable=message;draw()}
     }finally{
       polling=false;
-      timer=setTimeout(poll,unavailable?2500:document.hidden?3000:400);
+      timer=setTimeout(poll,unavailable?2500:document.hidden?3000:feed.interval||400);
     }
   }
   async function scan(){
-    if(busy||manual||!local)return;
+    if(busy||manual||!local||!feed.detect)return;
     manual=busy=true;draw();
     try{
-      const response=await fetch('/api/detect',{method:'POST',headers,signal:AbortSignal.timeout(20000+Math.max(3,Math.ceil(hosts.length/4))*39000)});
-      await response.arrayBuffer();
+      await feed.detect(hosts.length);
     }catch{
       // The status endpoint distinguishes a lost connection from an active scan.
     }finally{manual=false;poll()}
@@ -535,7 +530,7 @@ function startReal(){
   function switchView(next){
     const real=next==='real';
     document.body.classList.toggle('actual',real);
-    $('#demo-toggle').textContent=real?'进入演示':'退出模拟演示';
+    $('#demo-toggle').textContent=feed.simulated?(real?'压测沙盘':'返回模拟机房'):(real?'进入演示':'退出模拟演示');
     hidePop();
     if(real){draw();return}
     syncFlow();drawMetrics();drawTicker();go('overview');
@@ -624,7 +619,7 @@ function startReal(){
   main.addEventListener('pointerleave',()=>highlight(null));
   main.addEventListener('focusin',e=>highlight(e.target));
   main.addEventListener('focusout',()=>highlight(null));
-  $('#manage-devices').onclick=local?()=>window.manageDevices():how;
+  if($('#manage-devices'))$('#manage-devices').onclick=local?()=>window.manageDevices():how;
   $('#demo-toggle').onclick=()=>switchView(document.body.classList.contains('actual')?'demo':'real');
   prepare();
   draw();
