@@ -15,7 +15,70 @@ fn now() -> u128 {
         .as_millis()
 }
 
+// Each slot points into the latest snapshot. A client that skips several
+// revisions needs only the most recent row for each host that changed.
+#[derive(Default)]
+struct DeltaIndex {
+    base: u128,
+    time: u128,
+    slots: Vec<(u128, std::ops::Range<usize>)>,
+}
+impl DeltaIndex {
+    fn update<'a>(
+        &mut self,
+        revision: u128,
+        old: &str,
+        rows: impl Iterator<Item = &'a str>,
+    ) -> String {
+        self.time = now();
+        if self.slots.is_empty() {
+            self.base = revision;
+        }
+        let mut data = format!(r#"{{"time":{},"hosts":["#, self.time);
+        data.reserve(old.len());
+        let mut size = 0;
+        for (i, row) in rows.enumerate() {
+            if i > 0 {
+                data.push(',')
+            }
+            let start = data.len();
+            data.push_str(row);
+            let changed = self
+                .slots
+                .get(i)
+                .filter(|(_, p)| old.get(p.clone()) == Some(row))
+                .map_or(revision, |p| p.0);
+            let item = (changed, start..data.len());
+            if i < self.slots.len() {
+                self.slots[i] = item
+            } else {
+                self.slots.push(item)
+            }
+            size += 1;
+        }
+        self.slots.truncate(size);
+        data.push_str("]}");
+        data
+    }
+    fn write(&self, since: u128, latest: &str, body: &mut String) {
+        body.push_str(&format!(r#","delta":{{"time":{},"hosts":["#, self.time));
+        let mut first = true;
+        for (changed, range) in &self.slots {
+            if *changed <= since {
+                continue;
+            }
+            if !first {
+                body.push(',')
+            }
+            body.push_str(&latest[range.clone()]);
+            first = false;
+        }
+        body.push_str("]}");
+    }
+}
+
 struct Monitor {
+    index: DeltaIndex,
     revision: u128,
     rows: String,
     latest: String,
@@ -29,6 +92,7 @@ struct Monitor {
 
 static STATE: LazyLock<Mutex<Monitor>> = LazyLock::new(|| {
     Mutex::new(Monitor {
+        index: Default::default(),
         revision: now(),
         rows: "[]".into(),
         latest: EMPTY.into(),
@@ -70,7 +134,35 @@ fn restore(path: &Path, rows: &str) -> Option<String> {
     (data["time"].is_u64() && data["hosts"].is_array()).then(|| sample.to_owned())
 }
 
-pub fn state(version: u128) -> String {
+pub fn observe(body: &str) -> Result<String, &'static str> {
+    let s = STATE.lock().unwrap();
+    if s.reload || !s.fresh {
+        return Err("busy");
+    }
+    crate::observe::observe(body, &s.rows)
+}
+
+pub fn with_current_cluster<T>(
+    rev: Option<u64>,
+    start: impl FnOnce(&serde_json::Value) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
+    let s = STATE.lock().unwrap();
+    if !s.fresh || s.failed || s.reload {
+        return Err("busy");
+    }
+    let info: serde_json::Value = serde_json::from_str(&s.rows).map_err(|_| "busy")?;
+    if rev.is_some() && info["rev"].as_u64() != rev {
+        return Err("stale");
+    }
+    start(&info)
+}
+pub fn view_state(version: u128, rows: &str) -> String {
+    render(version, true, Some(rows))
+}
+pub fn state(version: u128, incremental: bool) -> String {
+    render(version, incremental, None)
+}
+fn render(version: u128, incremental: bool, viewer: Option<&str>) -> String {
     let s = STATE.lock().unwrap();
     let mut body = format!(
         r#"{{"revision":{},"busy":{},"fresh":{},"failed":{},"saved":{},"interval":{}"#,
@@ -81,9 +173,20 @@ pub fn state(version: u128) -> String {
         s.saved,
         INTERVAL.as_secs()
     );
-    if version != s.revision {
+    if viewer.is_none() {
+        crate::share::append_status(&mut body);
+    }
+    if incremental
+        && version > 0
+        && s.fresh
+        && version < s.revision
+        && !s.index.slots.is_empty()
+        && version >= s.index.base
+    {
+        s.index.write(version, &s.latest, &mut body);
+    } else if version != s.revision {
         body.push_str(r#","rows":"#);
-        body.push_str(&s.rows);
+        body.push_str(viewer.unwrap_or(&s.rows));
         body.push_str(r#","snapshot":"#);
         body.push_str(&s.latest);
     }
@@ -97,6 +200,9 @@ pub fn changed(rows: &str) {
     s.latest = EMPTY.into();
     s.fresh = false;
     s.reload = true;
+    s.index = Default::default();
+    crate::share::revoke();
+    crate::observe::clear();
     crate::history::clear();
     s.busy = true;
     s.revision += 1;
@@ -162,22 +268,21 @@ fn roster_stamp() -> [Option<SystemTime>; 3] {
     .map(|f| fs::metadata(f).and_then(|m| m.modified()).ok())
 }
 
-fn publish(list: &Inventory, devices: &[Device]) -> String {
-    let rows = devices
-        .iter()
-        .map(|d| d.row.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
-    let data = format!(r#"{{"time":{},"hosts":[{rows}]}}"#, now());
+fn publish(list: &Inventory, devices: &[Device]) {
     let mut s = STATE.lock().unwrap();
     if !s.reload && s.rows == list.json {
-        s.latest.clone_from(&data);
         s.revision += 1;
+        let Monitor {
+            revision,
+            index,
+            latest,
+            ..
+        } = &mut *s;
+        *latest = index.update(*revision, latest, devices.iter().map(|d| d.row.as_str()));
         s.fresh = true;
         s.failed = false;
         s.busy = s.force;
     }
-    data
 }
 
 fn run(list: Inventory, stamp: [Option<SystemTime>; 3]) -> io::Result<()> {
@@ -199,6 +304,10 @@ fn run(list: Inventory, stamp: [Option<SystemTime>; 3]) -> io::Result<()> {
             }
         }
         s.rows.clone_from(&list.json);
+        s.index = Default::default();
+        crate::share::suspend();
+        s.fresh = false;
+        crate::observe::clear();
         s.busy = true;
         s.failed = false;
         s.revision += 1;
@@ -229,14 +338,18 @@ fn run(list: Inventory, stamp: [Option<SystemTime>; 3]) -> io::Result<()> {
     let mut pool: Option<Pool> = None;
     let mut dirty = devices.iter().all(|d| !d.known || d.paused);
     let mut save_at = Instant::now();
-    let mut pending_save = None;
+    let mut pending_save = false;
     let mut check_at = Instant::now();
+    let mut first_frame = true;
     let mut offset = 0usize;
     loop {
         if Instant::now() >= check_at {
             check_at = Instant::now() + Duration::from_secs(1);
             if roster_stamp() != stamp {
                 return Ok(());
+            }
+            if !first_frame {
+                crate::share::resume()
             }
         }
         {
@@ -303,15 +416,21 @@ fn run(list: Inventory, stamp: [Option<SystemTime>; 3]) -> io::Result<()> {
             available -= 1;
         }
         if dirty {
-            pending_save = Some(publish(&list, &devices));
+            publish(&list, &devices);
+            if first_frame {
+                first_frame = false;
+                crate::share::resume()
+            }
+            pending_save = true;
             dirty = false;
         }
         if Instant::now() >= save_at {
-            if let Some(data) = pending_save.take() {
+            if std::mem::take(&mut pending_save) {
                 let state = STATE.lock().unwrap();
                 if state.reload || state.rows != list.json {
                     return Ok(());
                 }
+                let data = state.latest.clone();
                 crate::history::record(&list.json, &data);
                 drop(state);
                 let saved = path
@@ -358,6 +477,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn delta_keeps_last_change_across_skipped_polls() {
+        let mut d = DeltaIndex::default();
+        let row1 = r#"{"id":1,"status":"ok"}"#;
+        let row2 = r#"{"id":2,"status":"ok"}"#;
+        let row3 = r#"{"id":3,"status":"ok"}"#;
+        let changed = r#"{"id":2,"status":"timeout"}"#;
+        let offline = r#"{"id":1,"status":"ssh"}"#;
+        let a = d.update(4, "", [row1, row2, row3].into_iter());
+        let b = d.update(5, &a, [row1, changed, row3].into_iter());
+        let c = d.update(6, &b, [offline, changed, row3].into_iter());
+        assert_eq!(d.base, 4);
+        for (since, count) in [(4, 2), (5, 1), (6, 0)] {
+            let mut msg = String::from(r#"{"revision":6"#);
+            d.write(since, &c, &mut msg);
+            msg.push('}');
+            let obj: serde_json::Value = serde_json::from_str(&msg).unwrap();
+            assert_eq!(obj["delta"]["hosts"].as_array().unwrap().len(), count);
+            if count > 0 {
+                assert_eq!(obj["delta"]["hosts"][0]["status"], "ssh");
+            }
+        }
+    }
+    #[test]
     fn offline_clears_data_and_auth_pauses() {
         let mut device = Device {
             id: 93,
@@ -400,8 +542,8 @@ mod tests {
         let req = format!("GET /api/state/0 HTTP/1.1\r\nHost: {BIND}");
         assert_eq!(route(&req), Route::Denied);
         assert_eq!(route(&format!("{req}\r\nX-Nexus-Scan: 1")), Route::State(0));
-        assert!(state(0).contains("\"snapshot\""));
+        assert!(state(0, false).contains("\"snapshot\""));
         let rev = STATE.lock().unwrap().revision;
-        assert!(!state(rev).contains("\"snapshot\""));
+        assert!(!state(rev, false).contains("\"snapshot\""));
     }
 }

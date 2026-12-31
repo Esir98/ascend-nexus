@@ -120,6 +120,16 @@ pub fn workloads(text: &str, active: &Active) -> Value {
                     files.push(json!({"pid":pid,"fd":fd,"pos":pos,"scope":scope,"container":name,"source":source,"file":file}));
                 }
             }
+            ["H", pid, phase]
+                if matches!(*phase, "loading" | "warmup" | "starting" | "listening") =>
+            {
+                if let (Some(p), Ok(n)) = (processes.last_mut(), pid.parse::<u32>()) {
+                    let p: &mut Value = p;
+                    if p["pid"] == n && p["role"] == "service" {
+                        p["phase"] = json!(phase);
+                    }
+                }
+            }
             ["V", pid, key, value] => {
                 if let (Some(p), Ok(n), Ok(v)) = (
                     processes.last_mut(),
@@ -163,6 +173,15 @@ pub fn workloads(text: &str, active: &Active) -> Value {
                 processes.push(json!({"pid":n,"scope":scope,"container":name,"role":role,"tool":tool,"model":model,"port":port,"priority":priority,"cards":cards}));
             }
             _ => {}
+        }
+    }
+    // A listener alone does not establish readiness. A counter's absolute
+    // value only records past activity; its delta is checked in compare_work.
+    for p in processes.iter_mut().filter(|p| p["role"] == "service") {
+        if let Some(n) = p["metrics"]["num_requests_running"].as_f64() {
+            p["phase"] = json!(if n > 0.0 { "running" } else { "ready" });
+        } else if p["phase"].is_null() {
+            p["phase"] = json!("unknown");
         }
     }
     let coverage = if complete && !unknown {
@@ -219,6 +238,13 @@ pub fn compare_work(previous: &Value, work: &mut Value, now: u128) {
                 "kv":delta("mooncake_bytes_transferred_sum").map(|n|n/dt/1e6),
                 "failures":delta("mooncake_num_failed_transfers_total"),
                 "ttft":latency("time_to_first_token_seconds"),"tpot":latency("request_time_per_output_token_seconds")});
+            if t["role"] == "service"
+                && ["input", "output"]
+                    .iter()
+                    .any(|k| t["window"][*k].as_f64().is_some_and(|n| n > 0.0))
+            {
+                t["phase"] = json!("running");
+            }
         }
     }
 }
@@ -424,6 +450,47 @@ mod tests {
         assert_eq!(p["priority"], "PEER2PEER");
         assert_eq!(p["parent"], 111);
         assert_eq!(p["container"], "service-one");
+    }
+    #[test]
+    fn service_phases_need_evidence_from_the_same_process() {
+        let sample = |extra: &str| {
+            workloads(
+                &format!("P\t5\tdocker\tlab\tservice\tvLLM\ttest\t8000\tunset\n{extra}"),
+                &Active::new(),
+            )
+        };
+        for phase in ["starting", "loading", "warmup", "listening"] {
+            let v = sample(&format!("H\t5\t{phase}\n"));
+            assert_eq!(v["tasks"]["processes"][0]["phase"], phase);
+        }
+        for extra in [
+            "",
+            "H\t5\trunning",
+            "H\t6\tloading",
+            "V\t5\tgeneration_tokens_total\t20",
+        ] {
+            assert_eq!(sample(extra)["tasks"]["processes"][0]["phase"], "unknown");
+        }
+        let gauge = |n, tokens| {
+            let counts = format!(
+                "V\t5\tnum_requests_running\t{n}\nV\t5\tgeneration_tokens_total\t{tokens}\n"
+            );
+            sample(&format!("H\t5\tlistening\n{counts}"))
+        };
+        let mut prior = gauge(0, 50);
+        compare_work(&Value::Null, &mut prior, 1000);
+        assert_eq!(prior["tasks"]["processes"][0]["phase"], "ready");
+        assert_eq!(gauge(1, 50)["tasks"]["processes"][0]["phase"], "running");
+        for (tokens, now, expected) in [
+            (60, 11000, "running"),
+            (50, 11000, "ready"),
+            (20, 11000, "ready"),
+            (60, 35000, "ready"),
+        ] {
+            let mut next = gauge(0, tokens);
+            compare_work(&prior, &mut next, now);
+            assert_eq!(next["tasks"]["processes"][0]["phase"], expected);
+        }
     }
     #[test]
     fn service_windows_and_files() {

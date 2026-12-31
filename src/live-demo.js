@@ -19,14 +19,31 @@
   const chassis=(i,k)=>'02:00:00:00:0'+(i<4?1:2)+':0'+(k+1);
   const readRate=(i,at)=>Math.round(([103,0,0,0,735,42,17,0,0][i])*factor(at,i));
   function bandwidth(i,at){
+   const card=Math.floor(at/period)%8;
    const ub=[1512,612,314,0,0][Math.floor(i/2)],low=[77,25,0,0,0][Math.floor(i/2)];
-   const pair=n=>Math.round(n*factor(at,Math.floor(i/2)));
+   const pair=n=>Math.round(n*factor(at,Math.floor(i/2))*(1-card*.04));
    const link=[902,64,220,0,0][Math.floor(i/2)];
    const eth=arr(i<4?2:1,k=>{
      const n=pair(link*(i<4?(k===0 ? .6 : .4):1));
      return {dev:'eth'+k,tx:i%2?0:n,rx:i%2?n:0};
    });
-   return {id:3,at,ub:{port:'0/2',tx:pair(i%2?low:ub),rx:pair(i%2?ub:low)},eth};
+   return {id:card,at,ub:{port:'0/2',tx:pair(i%2?low:ub),rx:pair(i%2?ub:low)},eth};
+  }
+  function counters(i,cards,at){
+   const readings={avg:[],peak:[],samples:15,secs:28,aiCore:[],aiCube:[]};
+   for(const card of cards){
+     const j=card.id;
+     const values=arr(15,k=>util(i,j,at-k*period));
+     const average=xs=>Math.round(xs.reduce((a,v)=>a+v,0)*10/xs.length)/10;
+     readings.avg[j]=average(values);
+     readings.peak[j]=Math.max(...values);
+     for(const [metric,scale] of [['aiCore',.93],['aiCube',.67]]){
+       const samples=values.map(v=>Math.round(v*scale));
+       card[metric]=samples[0];
+       readings[metric][j]={avg:average(samples),peak:Math.max(...samples),samples:15,secs:28};
+     }
+   }
+   return readings;
   }
   function device(id,i,at){
    const idx=i%2;
@@ -45,6 +62,17 @@
      nfs:mounted?[{source,mount,tx:0,rx:readRate(i,at)}]:[],
      bandwidth:bandwidth(i,at),
      analysis:{avg:cards.map(c=>avg(i,c.id)),busy:cards.filter(c=>c.util>=90).map(c=>c.id),compared:i<7?8:0,secs:30,slow:i===2?[{id:5,secs:30,samples:15,hits:14,avg:16,peers:69}]:[],queues:i===1?[{pid,secs:20,n:3}]:[]}};
+   if(service)proc.phase='running';
+   Object.assign(data.analysis,counters(i,cards,at));
+   data.portSamples=arr(8,k=>bandwidth(i,at-k*period));
+   if(id===17){
+     cards[2].health=cards[5].health='Alarm';
+     data.faults={at,cards:{
+       2:[{code:'DEMO-01',severity:2,info:'模拟告警 · 散热风扇转速低于预期'}],
+       5:[{code:'DEMO-02',severity:1,info:'模拟告警 · 显存纠错计数超过阈值'}]
+     }};
+   }
+   if(id===18)Object.assign(links[3],{ethUp:1,down:['ETH 0/6']});
    return {id,status:'ok',at,data};
   }
   // Recreate any frame from the same two-second clock. Replaying does not
@@ -60,7 +88,7 @@
     let total=0;
     for(const [i,id] of ids.entries()){
       const bw=bandwidth(i,at);
-      const r=rates[id]={ub:bw.ub.tx+bw.ub.rx,[host(19)]:readRate(i,at)};
+      const r=rates[id]={card:bw.id,measuredAt:at,ubPort:bw.ub.port,ub:bw.ub.tx+bw.ub.rx,[host(19)]:readRate(i,at)};
       bw.eth.forEach((p,k)=>r[chassis(i,k)]=p.tx+p.rx);
       for(let j=0;j<8;j++)total+=util(i,j,at);
     }
@@ -76,15 +104,17 @@
   };
   window.nexusFeed={
     active:true,simulated:true,interval:period,
-    label:'模拟机房',hint:'每 2 秒更新 · 点击连线查看流量，双击机柜看端口',error:'模拟数据暂不可用',
+    label:'模拟机房',hint:'每 2 秒更新 · 点击角标查看告警，点击连线查看流量',error:'模拟数据暂不可用',
     state(){
       const at=instant();
       return {snapshot:frame(at),fresh:true,saved:true,revision:at,interval:2};
     },
-    history(at){
-      if(at)return frame(at);
-      const last=instant();
-      return arr(depth,i=>index(last-period*(depth-1-i)));
-    }
+    recent(after){
+      const last=instant(),first=last-period*(depth-1);
+      const reset=after<first||after>last;
+      const start=reset?first:after+period;
+      return {first,reset,rows:arr(1+Math.floor((last-start)/period),k=>index(start+k*period))};
+    },
+    history(at){return at?frame(at):this.recent(0).rows}
   };
 })();

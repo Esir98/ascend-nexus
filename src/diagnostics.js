@@ -5,6 +5,19 @@ function createDiagnostics({esc,owner,chip,clockText}){
  const priority=p=>['PEER2PEER','CLOS','unset'].includes(p.priority)?p.priority:'unknown';
  const label=k=>({unset:'未显式设置',unknown:'未读取'})[k]||k;
  const time=t=>clockText(new Date(t));
+ const counters={util:'NPU Util',aiCore:'AI Core',aiCube:'AI Cube'};
+ const periods={latest:'最新',avg:'30 秒均值',peak:'30 秒峰值'};
+ let counter='util',period='latest';
+ const needsExtended=()=>counter!=='util';
+ function handle(target){
+   const button=target?.closest?.('button[data-dx-metric],button[data-dx-stat]');
+   if(!button)return false;
+   const {dxMetric,dxStat}=button.dataset;
+   if(Object.hasOwn(counters,dxMetric))counter=dxMetric;
+   else if(Object.hasOwn(periods,dxStat))period=dxStat;
+   else return false;
+   return true;
+ }
  function compare(ps){
    const groups=new Map();
    for(const p of ps){
@@ -83,21 +96,46 @@ function createDiagnostics({esc,owner,chip,clockText}){
     return `<div class="dx-side"><b>${k==='P'?'Prefill':'Decode'}</b>${[...lines.values()].map(({p,ports})=>
       `<div>${chip(p.id)} <em>${label(priority(p))}</em><small>${esc(owner(p))} · ${time(p.at)}<br>${esc(ports.join(' / '))}</small></div>`).join('')||'<small>暂无匹配实例</small>'}</div>`;
  }
+ function tabs(label,attr,choices,selected){
+    return `<div class="dx-tabs" role="group" aria-label="${label}">${Object.entries(choices).map(([key,text])=>
+      `<button type="button" data-dx-${attr}="${key}" aria-pressed="${key===selected}">${text}</button>`).join('')}</div>`;
+ }
+ const valid=v=>Number.isFinite(v)&&v>=0&&v<=100;
+ const percent=v=>valid(v)?(v>0?Math.max(.1,Math.round(v*10)/10):0)+'%':'—';
+ function heatmap(rows){
+    const extra=needsExtended(),name=counters[counter];
+    let readable=0,missing=0;
+    const table=rows.map(({h,a,ok,risks,hot,full})=>{
+       let count=0;
+       const heat=(ok?h.cards:[]).map(c=>{
+         const latest=c[counter];
+         const stats=extra?a?.[counter]?.[c.id]:a?.spans?.[c.id]||a;
+         const avg=extra?stats?.avg:a?.avg?.[c.id],peak=extra?stats?.peak:a?.peak?.[c.id];
+         const v=period==='latest'?latest:period==='avg'?avg:peak;
+         if(valid(v))count++;else missing++;
+         const level=extra||!valid(v)?'':risks.some(s=>s.id===c.id)?'lag':hot.includes(c.id)?'hot':'';
+         const bg=valid(v)?'rgba(41,157,253,'+(.07+v*.006)+')':'transparent';
+         const span=stats?.samples>0&&Number.isFinite(stats.secs)?stats.samples+' 次采样 · 跨度 '+stats.secs+' 秒':'无窗口记录';
+         const tip=['NPU '+c.id,name,'最新 '+percent(latest),'均值 '+percent(avg),'采样峰值 '+percent(peak),span,
+            '显存 '+percent(c.used*100/c.total)].join(' · ');
+         return `<span class="${level}" style="--heat:${bg}" title="${tip}"><small>${c.id}</small>${percent(v)}</span>`;
+       }).join('');
+       if(count)readable++;
+       const notes=!ok||!h.cards.length?'无有效样本':!count?'暂无读数':extra||count<h.cards.length?count+' / '+h.cards.length+' 卡':
+         !a?'等待采样':risks.length?'关注卡 '+risks.map(s=>s.id).join('、'):
+         hot.length?'高负载 '+hot.length+' 卡':full.length?'高显存 '+full.length+' 卡':a.secs<20?'积累样本':a.compared?'已比对 '+a.compared+' 卡':'无可比组';
+       return `<div class="dx-row">${chip(h.id)}<div class="dx-heat">${heat||'—'}</div><span class="${!extra&&risks.length?'dx-flag':''}">${notes}</span></div>`;
+    }).join('');
+    const notice=missing?(extra?name+' 尚未采集或驱动未提供，缺失读数显示 —。':'本帧缺少'+periods[period]+'记录，缺失读数显示 —。'):'';
+    return `<header><h2>${icon('activity')}卡利用率热图</h2><small>${readable} / ${rows.length} 台可读</small></header>
+      <div class="dx-controls">${tabs('利用率指标','metric',counters,counter)}${tabs('采样窗口','stat',periods,period)}</div>
+      <div class="dx-legend"><span>小号数字为卡号</span>${extra?'慢卡与高负载仅按 NPU Util 判断':'<i></i>持续高负载 <i></i>慢卡风险'}</div>
+      ${notice?'<div class="dx-missing">'+notice+'</div>':''}
+      ${table}`;
+ }
  function view(r){
     const limits=window.nexus.limits();
     const tile=(title,value,sub,highlight)=>`<div class="dx-tile ${highlight?'dx-warn':''}"><b>${title}</b><strong>${value}</strong><small>${sub}</small></div>`;
-    const table=r.rows.map(({h,a,ok,risks,hot,full,services})=>{
-       const heat=(ok?h.cards:[]).map(c=>{
-         const v=a?.avg?.[c.id];
-         const level=risks.some(s=>s.id===c.id)?'lag':hot.includes(c.id)?'hot':'';
-         const bg=Number.isFinite(v)?'rgba(41,157,253,'+(.07+v*.006)+')':'transparent';
-         const tip='NPU '+c.id+' · 均值 '+fmt(v)+'% · 当前 '+c.util+'% · 显存 '+fmt(c.used*100/c.total)+'%';
-         return `<span class="${level}" style="--heat:${bg}" title="${tip}"><small>${c.id}</small>${Number.isFinite(v)?v+'%':'—'}</span>`;
-       }).join('');
-       const notes=!ok?'无有效样本':!a?'等待采样':risks.length?'关注卡 '+risks.map(s=>s.id).join('、'):
-         hot.length?'高负载 '+hot.length+' 卡':full.length?'高显存 '+full.length+' 卡':a.secs<20?'积累样本':a.compared?'已比对 '+a.compared+' 卡':'无可比组';
-       return `<div class="dx-row">${chip(h.id)}<div class="dx-heat">${heat||'—'}</div><span class="${risks.length?'dx-flag':''}">${notes}</span></div>`;
-    }).join('');
     const matches=r.pd.map(g=>`<article class="dx-pair ${g.warn?'dx-warn':''}"><header><strong>${esc(g.key)}</strong><b>${g.status}</b></header>
       <div class="dx-sides">${side('P',g.P)}${side('D',g.D)}</div><p>${g.hint}</p></article>`).join('');
     const info=r.findings.map(f=>`<article class="dx-issue dx-warn"><header>${chip(f.id)}<b>${esc(f.title)}</b></header><p>${esc(f.proof)}</p><small>${esc(f.tip)}</small></article>`).join('');
@@ -113,10 +151,9 @@ function createDiagnostics({esc,owner,chip,clockText}){
       </div>
       <div class="dx-grid">
        <div class="panel dx-block">
-        <header><h2>${icon('activity')}卡利用率热图</h2><small>近 30 秒均值 · ${r.live} / ${r.rows.length} 台可读</small></header>
-        <div class="dx-legend"><span>单元格左侧为卡号</span><i></i>高负载 <i></i>慢卡风险</div>
-        ${table}
-        <p>至少 3 张独占卡由同父进程、同容器和同类进程使用才比较。连续 ≥20 秒且 ≥10 次采样中，至少 80% 的样本满足同组其余卡中位数 ≥${limits.peer}%、该卡 ≤中位数一半，才提示风险。</p>
+        ${heatmap(r.rows)}
+        <p>最新值取自当前帧。均值和峰值取近 30 秒内的连续有效样本，短时峰值可能漏采。悬停查看样本数和时长。</p>
+        <p>慢卡按 NPU Util 判断。至少 3 张独占卡由同父进程、同容器和同类进程使用才比较。连续 ≥20 秒且 ≥10 次采样中，至少 80% 的样本满足同组其余卡中位数 ≥${limits.peer}%、该卡 ≤中位数一半，才提示风险。</p>
        </div>
        <div class="dx-column">
         <div class="panel dx-block">
@@ -134,5 +171,5 @@ function createDiagnostics({esc,owner,chip,clockText}){
       </div>
     </section>`;
  }
- return {evaluate,view,notice};
+ return {evaluate,view,notice,handle,needsExtended};
 }

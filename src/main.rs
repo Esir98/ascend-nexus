@@ -1,6 +1,9 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 mod diagnostics;
+mod faults;
 mod history;
+mod observe;
+mod share;
 mod traffic;
 mod tray;
 use std::env;
@@ -74,9 +77,15 @@ fn snapshot_with(
 enum Route {
     Home,
     State(u128),
+    Delta(u128),
+    Recent(u64),
+    Observation(usize),
+    Observe(String),
     History(u64),
     Inventory,
     Detect,
+    Sharing(usize),
+    Share(String),
     Profile(usize),
     Command(String),
     Denied,
@@ -86,6 +95,7 @@ enum Route {
 fn route(headers: &str) -> Route {
     let mut len = None;
     let mut json = false;
+    let mut delta = false;
     let mut lines = headers.split("\r\n");
     let request = lines.next().unwrap_or_default();
     let (mut host, mut origin, mut scan) = (false, false, false);
@@ -95,6 +105,7 @@ fn route(headers: &str) -> Route {
         };
         let value = value.trim();
         match key.to_ascii_lowercase().as_str() {
+            "x-nexus-delta" if value == "1" => delta = true,
             "host" if !host && value == BIND => host = true,
             "origin" if !origin && value == ORIGIN => origin = true,
             "x-nexus-scan" if !scan && value == "1" => scan = true,
@@ -122,12 +133,21 @@ fn route(headers: &str) -> Route {
     if let Some(size) = len.filter(|n| *n != 0) {
         return if request == "POST /api/profile HTTP/1.1" && origin && json && scan {
             Route::Profile(size)
+        } else if request == "POST /api/share HTTP/1.1" && origin && json && scan && size <= 512 {
+            Route::Sharing(size)
+        } else if request == "POST /api/observe HTTP/1.1" && origin && json && scan && size <= 512 {
+            Route::Observation(size)
         } else {
             Route::Denied
         };
     }
     match request {
         "GET / HTTP/1.1" => Route::Home,
+        _ if request.starts_with("GET /api/recent/") && scan => request
+            .strip_prefix("GET /api/recent/")
+            .and_then(|s| s.strip_suffix(" HTTP/1.1"))
+            .and_then(|s| s.parse().ok())
+            .map_or(Route::Missing, Route::Recent),
         _ if request.starts_with("GET /api/history/") => {
             if !scan {
                 return Route::Denied;
@@ -146,7 +166,10 @@ fn route(headers: &str) -> Route {
                 .strip_prefix("GET /api/state/")
                 .and_then(|s| s.strip_suffix(" HTTP/1.1"))
                 .and_then(|s| s.parse().ok())
-                .map_or(Route::Missing, Route::State)
+                .map_or(
+                    Route::Missing,
+                    if delta { Route::Delta } else { Route::State },
+                )
         }
         "GET /api/inventory HTTP/1.1" if scan => Route::Inventory,
         "GET /api/inventory HTTP/1.1" => Route::Denied,
@@ -183,7 +206,7 @@ fn read_route(stream: &mut TcpStream) -> io::Result<Route> {
         if let Some(end) = buf[..n].windows(4).position(|s| s == b"\r\n\r\n") {
             let action = std::str::from_utf8(&buf[..end]).map_or(Route::Denied, route);
             let start_body = end + 4;
-            if let Route::Profile(size) = action {
+            if let Route::Profile(size) | Route::Observation(size) | Route::Sharing(size) = action {
                 let used = n - start_body;
                 if used > size {
                     return Ok(Route::Denied);
@@ -191,7 +214,16 @@ fn read_route(stream: &mut TcpStream) -> io::Result<Route> {
                 let mut bytes = vec![0u8; size];
                 bytes[..used].copy_from_slice(&buf[start_body..n]);
                 stream.read_exact(&mut bytes[used..])?;
-                return Ok(String::from_utf8(bytes).map_or(Route::Denied, Route::Command));
+                return Ok(String::from_utf8(bytes).map_or(
+                    Route::Denied,
+                    if matches!(action, Route::Sharing(_)) {
+                        Route::Share
+                    } else if matches!(action, Route::Observation(_)) {
+                        Route::Observe
+                    } else {
+                        Route::Command
+                    },
+                ));
             }
             if start_body != n {
                 return Ok(Route::Denied);
@@ -224,7 +256,11 @@ fn serve(mut stream: TcpStream) -> io::Result<()> {
     let json = "application/json";
     match read_route(&mut stream)? {
         Route::Home => reply(&mut stream, "200 OK", "text/html", HTML),
-        Route::State(version) => reply(&mut stream, "200 OK", json, &monitor::state(version)),
+        Route::State(version) => {
+            reply(&mut stream, "200 OK", json, &monitor::state(version, false))
+        }
+        Route::Delta(version) => reply(&mut stream, "200 OK", json, &monitor::state(version, true)),
+        Route::Recent(from) => reply(&mut stream, "200 OK", json, &history::recent_index(from)),
         Route::History(t) => match history::get(t) {
             Some(data) => reply(&mut stream, "200 OK", json, &data),
             None => reply(&mut stream, "404 Not Found", json, "{}"),
@@ -233,6 +269,8 @@ fn serve(mut stream: TcpStream) -> io::Result<()> {
         Route::Denied => reply(&mut stream, "403 Forbidden", json, "{}"),
         api => {
             let result = match api {
+                Route::Share(body) => share::command(&body),
+                Route::Observe(body) => monitor::observe(&body),
                 Route::Command(body) => profiles::command(&body),
                 Route::Inventory => inventory().map(|data| data.json),
                 Route::Detect => monitor::refresh(),
@@ -466,6 +504,27 @@ mod tests {
     }
 
     #[test]
+    fn local_observer_and_incremental_endpoints() {
+        let plain = format!("Host: {BIND}\r\nX-Nexus-Scan: 1");
+        let req=format!("POST /api/observe HTTP/1.1\r\n{plain}\r\nOrigin: {ORIGIN}\r\nContent-Type: application/json\r\nContent-Length: 8");
+        assert_eq!(route(&req), Route::Observation(8));
+        assert_eq!(
+            route(&req.replace("Length: 8", "Length: 513")),
+            Route::Denied
+        );
+        assert_eq!(route(&req.replace("Origin:", "Other:")), Route::Denied);
+        assert_eq!(
+            route(&format!(
+                "GET /api/state/13 HTTP/1.1\r\n{plain}\r\nX-Nexus-Delta: 1"
+            )),
+            Route::Delta(13)
+        );
+        assert_eq!(
+            route(&format!("GET /api/recent/24 HTTP/1.1\r\n{plain}")),
+            Route::Recent(24)
+        );
+    }
+    #[test]
     fn inventory_routes_enforce_fixed_actions() {
         let headers = format!("HTTP/1.1\r\nHost: {BIND}\r\nX-Nexus-Scan: 1");
         let post = |op: &str| route(&format!("POST /api/{op} {headers}\r\nOrigin: {ORIGIN}"));
@@ -482,6 +541,16 @@ mod tests {
             Route::Denied
         );
         let body=format!("POST /api/profile {headers}\r\nOrigin: {ORIGIN}\r\nContent-Type: application/json\r\nContent-Length: 12");
+        let share = body.replace("/api/profile", "/api/share");
+        assert_eq!(route(&share), Route::Sharing(12));
+        assert_eq!(
+            route(&share.replace(ORIGIN, "http://example.org")),
+            Route::Denied
+        );
+        assert_eq!(
+            route(&share.replace("Length: 12", "Length: 513")),
+            Route::Denied
+        );
         assert_eq!(route(&body), Route::Profile(12));
         assert_eq!(
             route(&format!("{body}\r\nContent-Length: 1")),

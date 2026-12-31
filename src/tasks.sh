@@ -22,14 +22,87 @@ if listing=$(timeout 2 docker --host unix:///var/run/docker.sock ps --no-trunc -
     done <<< "$listing"
 fi
 
-listeners=$(timeout 1 ss -H -lntp4)
+# Optional, pre-listener only. Never open a log by name. Reject streams,
+# foreign owners and nonlocal mounts before opening and recheck the inode.
+startup_phase(){
+    timeout 0.25 perl -T -MFcntl=:DEFAULT,:mode,O_NOATIME - "$1" <<'PERL'
+use strict;
+my ($pid) = $ARGV[0] =~ /^([0-9]+)$/ or exit;
+my $dir = "/proc/$pid";
+open my $status, "<", "$dir/status" or exit;
+my ($uid) = map { /^Uid:\s+\d+\s+(\d+)/ } <$status>;
+exit unless defined $uid && $uid == $>;
+open my $mounts, "<", "$dir/mountinfo" or exit;
+my (%local, %seen);
+while (<$mounts>) {
+    $local{$1} = 1 if /^(\d+) .* - (?:ext[234]|btrfs|xfs|f2fs|tmpfs|overlay) /;
+}
+my ($phase, $latest) = ("", 0);
+for my $fd (1, 2) {
+    my $src = "$dir/fd/$fd";
+    my $link = readlink $src;
+    next unless defined $link && $link =~ m{^/[^\r\n]*\.(?:log|out)\z}i;
+    open my $info, "<", "$dir/fdinfo/$fd" or next;
+    my %meta;
+    while (<$info>) { $meta{$1} = $2 if /^(flags|mnt_id|pos):\s+(\d+)/ }
+    next unless $local{$meta{mnt_id}} && $meta{pos} && defined $meta{flags};
+    my $access = oct($meta{flags}) & O_ACCMODE;
+    next unless $access == O_WRONLY || $access == O_RDWR;
+    my @st = stat $src;
+    next unless @st && S_ISREG($st[2]) && $st[4] == $> && $st[3] == 1 && $st[7] > 0;
+    next if $seen{"$st[0]:$st[1]"}++ || $st[9] < $latest || abs(time - $st[9]) > 90;
+    sysopen my $f, $src, O_RDONLY | O_NONBLOCK | O_NOCTTY | O_NOATIME or next;
+    my @same = stat $f;
+    next unless @same && $same[0] == $st[0] && $same[1] == $st[1];
+    my $limit = $st[7] > 16384 ? 16384 : $st[7];
+    seek $f, $st[7] - $limit, 0 or next;
+    sysread($f, my $buf, $limit) or next;
+    for (split /[\r\n]+/, $buf) {
+        if (/starting to load model|loading (?:model weights|safetensors|checkpoint|weight shards)/i) {
+            $phase = /100%/ ? "starting" : "loading";
+        } elsif (/capturing .*graphs?|graph capture in progress|compiling (?:the )?(?:model|graph)|warming up|running (?:a )?(?:warmup|profile run)|profiling .*memory/i) {
+            $phase = "warmup";
+        } elsif (/initializing (?:a )?v\d+ llm engine|model loading took|loading weights took|graph capturing finished|starting vllm api/i) {
+            $phase = "starting";
+        } elsif (/application startup complete|traceback \(most recent call last\)|engine initialization failed/i) {
+            $phase = "";
+        } else { next }
+        $latest = $st[9];
+    }
+}
+print $phase;
+PERL
+}
+
+# With multiple API workers the listener can belong to a direct child.
+owns_listener(){
+    local parent_pid=$1 row=$2 child key value
+    [[ $row == *"pid=$parent_pid,"* ]] && return 0
+    while [[ $row =~ \"VLLM::APIServer\",pid=([0-9]+), ]]; do
+        child=${BASH_REMATCH[1]}
+        row=${row#*"pid=$child,"}
+        while read -r key value _; do
+            [[ $key == PPid: ]] || continue
+            [[ $value == "$parent_pid" ]] && return 0
+            break
+        done < "/proc/$child/status"
+    done
+    return 1
+}
+
+listeners_ok=''
+if listeners=$(timeout 1 ss -H -lntp4); then listeners_ok=1; fi
 scrapes=0
-# Only a socket owned by this vLLM PID on the monitored host is eligible.
+# Only a socket owned by this vLLM service on the monitored host is eligible.
 service_metrics(){
-    local pid=$1 port=$2 addr row
-    [[ $port =~ ^[0-9]{1,5}$ ]] && (( scrapes < 12 )) || return
+    local pid=$1 port=$2 addr row phase bound='' metrics
+    [[ $listeners_ok && $port =~ ^[0-9]{1,5}$ ]] || return
     while read -r _ _ _ addr _ row; do
-        [[ $row == *"pid=$pid,"* && $addr == *":$port" ]] || continue
+        [[ $addr == *":$port" ]] || continue
+        bound=1
+        owns_listener "$pid" "$row" || continue
+        printf 'H\t%s\tlistening\n' "$pid"
+        (( scrapes < 12 )) || return
         addr=${addr%:*}
         case "$addr" in
           0.0.0.0|127.0.0.1) addr=127.0.0.1;;
@@ -37,14 +110,22 @@ service_metrics(){
           *) continue;;
         esac
         ((scrapes++))
-        curl -q --noproxy '*' -fsS --max-time 0.45 --max-filesize 2097152 "http://$addr:$port/metrics" |
+        metrics=$(set -o pipefail; curl -q --noproxy '*' -fsS --max-time 0.45 --max-filesize 2097152 "http://$addr:$port/metrics" |
           awk -v pid="$pid" '/^vllm:/ {
             key=$0; sub(/[ {].*/,"",key); sub(/^vllm:/,"",key)
             if(key !~ /^(num_requests_running|num_requests_waiting|kv_cache_usage_perc|generation_tokens_total|prompt_tokens_total|mooncake_bytes_transferred_sum|mooncake_num_failed_transfers_total|time_to_first_token_seconds_(sum|count)|request_time_per_output_token_seconds_(sum|count))$/)next
-            if($NF~/^[0-9.]+([Ee][-+]?[0-9]+)?$/){sum[key]+=$NF;n[key]++}
-          } END {for(k in sum) printf "V\t%s\t%s\t%.15g\n",pid,k,k=="kv_cache_usage_perc"?sum[k]/n[k]:sum[k]}'
+            if($NF~/^([0-9]+([.][0-9]*)?|[.][0-9]+)([Ee][-+]?[0-9]+)?$/){sum[key]+=$NF;n[key]++}
+          } END {for(k in sum) printf "V\t%s\t%s\t%.15g\n",pid,k,k=="kv_cache_usage_perc"?sum[k]/n[k]:sum[k]}') || return
+        [[ $metrics ]] && printf '%s\n' "$metrics"
         return
     done <<< "$listeners"
+    if [[ ! $bound && /proc/$pid/ns/net -ef /proc/self/ns/net ]] && (( scrapes < 12 )); then
+        ((scrapes++))
+        phase=$(startup_phase "$pid") || return
+        case $phase in
+            loading|warmup|starting) printf 'H\t%s\t%s\n' "$pid" "$phase";;
+        esac
+    fi
 }
 inspect_task(){
     local pid=$1 comm=$2 dir=/proc/$1 entry role tool model='' port='' priority=unknown

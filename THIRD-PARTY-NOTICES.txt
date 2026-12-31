@@ -1,4 +1,4 @@
-Third-party components | Ascend Nexus 1.0.0 | Windows x64
+Third-party components | Ascend Nexus 1.1.0 | Windows x64
 The locked dependency graph includes build-time packages. The Apache License, Version 2.0, is provided in LICENSE. Identical license texts are grouped below.
 aead 0.6.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/traits
 aes 0.9.4 | MIT OR Apache-2.0 | https://github.com/RustCrypto/block-ciphers

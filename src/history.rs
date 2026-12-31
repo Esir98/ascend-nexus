@@ -178,6 +178,11 @@ impl Archive {
             }
             let mut row = json!({});
             if recent(b, at) {
+                row["card"] = b["id"].clone();
+                row["measuredAt"] = b["at"].clone();
+                if let Some(port) = b["ub"]["port"].as_str() {
+                    row["ubPort"] = json!(port);
+                }
                 if let Some(v) = total(&b["ub"]) {
                     row["ub"] = json!(v)
                 }
@@ -231,6 +236,34 @@ pub fn clear() {
 pub fn record(roster: &str, raw: &str) {
     STORE.lock().unwrap().record(roster, raw)
 }
+// An open inspector already has most of this window. A missing cursor means
+// eviction, a restart or a different inventory: replace the cached index.
+pub fn recent_index(after: u64) -> String {
+    recent_since(after, 0)
+}
+pub fn recent_since(after: u64, from: u64) -> String {
+    let mut a = STORE.lock().unwrap();
+    a.trim(crate::traffic::timestamp() as u64);
+    index_since(&a, after, from)
+}
+fn index_since(a: &Archive, after: u64, from: u64) -> String {
+    let start = a.frames.partition_point(|f| f.at <= from);
+    let first = a.frames.get(start).map_or(0, |f| f.at);
+    let offset = a
+        .frames
+        .iter()
+        .rposition(|f| f.at == after && f.at > from)
+        .map_or(start, |i| i + 1);
+    let mut body = format!(r#"{{"first":{first},"reset":{},"rows":["#, offset == start);
+    for (i, f) in a.frames.iter().skip(offset).enumerate() {
+        if i != 0 {
+            body.push(',');
+        }
+        body.push_str(&f.index);
+    }
+    body.push_str("]}");
+    body
+}
 pub fn get(t: u64) -> Option<String> {
     let mut a = STORE.lock().unwrap();
     a.trim(crate::traffic::timestamp() as u64);
@@ -249,6 +282,30 @@ pub fn get(t: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_index_starts_after_the_link_was_created() {
+        let mut a = Archive::default();
+        for t in [2000, 4000, 6000, 8000] {
+            a.record("test", &json!({"time":t,"hosts":[]}).to_string())
+        }
+        let read = |after| serde_json::from_str::<Value>(&index_since(&a, after, 4000)).unwrap();
+        assert_eq!(read(0)["first"], 6000);
+        assert_eq!(read(2000)["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(read(6000)["rows"][0]["at"], 8000);
+        assert_eq!(read(8000)["rows"], json!([]));
+    }
+    #[test]
+    fn history_identifies_source_card_and_time() {
+        let mut a = Archive::default();
+        let value = json!({"time":7000,"hosts":[{"id":2,"at":6700,"status":"ok","data":{"bandwidth":{"at":6100,"id":0,"ub":{"port":"0/3","tx":3.0,"rx":4.0}}}}]});
+        a.record("one", &value.to_string());
+        let ix: Value = serde_json::from_str(&a.frames[0].index).unwrap();
+        let row = &ix["rates"]["2"];
+        assert_eq!(row["card"], 0);
+        assert_eq!(row["measuredAt"], 6100);
+        assert_eq!(row["ubPort"], "0/3");
+        assert_eq!(row["ub"], 7.0);
+    }
     #[test]
     fn multiple_endpoints_in_one_event() {
         let mut a = Archive::default();

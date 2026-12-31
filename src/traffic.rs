@@ -12,6 +12,107 @@ awk '$1=="device" {src=""; if ($7=="fstype" && ($8=="nfs4" || $8=="nfs") && !ind
 exit 0
 "#;
 
+// The default poll still uses one npu-smi invocation. A foreground diagnostic
+// tab may ask for one additional bounded, all-card sample on supported drivers.
+pub fn command(extended: bool) -> std::borrow::Cow<'static, str> {
+    if !extended {
+        return std::borrow::Cow::Borrowed(FAST);
+    }
+    let prefix = FAST.trim_end().strip_suffix("exit 0").unwrap_or(FAST);
+    std::borrow::Cow::Owned(format!(
+        "{prefix}{}",
+        r#"
+printf '\n::ENGINES\n'
+if command -v stdbuf >/dev/null; then
+  timeout -k 0.25s 0.40s stdbuf -oL npu-smi info watch -s anu -d 1 2>/dev/null | head -n 66
+fi
+exit 0
+"#
+    ))
+}
+fn percent(value: &str) -> Option<u32> {
+    value
+        .trim_end_matches('%')
+        .parse::<u32>()
+        .ok()
+        .filter(|v| *v <= 100)
+}
+pub fn merge_engines(cards: &mut [Value], text: &str) {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
+    let Some(header) = lines.next() else { return };
+    let columns = header
+        .split_whitespace()
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let chip = match columns.as_str() {
+        "npuid(idx)aicore(%)npuutil(%)aicube(%)" => false,
+        "npuid(idx)chipid(idx)aicore(%)npuutil(%)aicube(%)" => true,
+        _ => return,
+    };
+    let mut seen = BTreeMap::new();
+    for line in lines.take(64) {
+        let f: Vec<_> = line.split_whitespace().collect();
+        let offset = 1 + usize::from(chip);
+        if f.len() != offset + 3 {
+            continue;
+        }
+        let Ok(id) = f[0].parse::<u32>() else {
+            continue;
+        };
+        let values = (percent(f[offset]), percent(f[offset + 2]));
+        if seen.insert(id, values).is_some() {
+            seen.insert(id, (None, None));
+        }
+    }
+    for c in cards {
+        let Some(id) = c["id"].as_u64() else { continue };
+        if let Some((core, cube)) = seen.get(&(id as u32)) {
+            if let Some(n) = core {
+                c["aiCore"] = json!(n)
+            }
+            if let Some(n) = cube {
+                c["aiCube"] = json!(n)
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Rotation {
+    cursor: usize,
+    priority: Option<u8>,
+    turn: bool,
+    repeats: usize,
+}
+impl Rotation {
+    pub fn choose(&mut self, fabric: &Value, target: Option<u8>) -> Option<Plan> {
+        let links = fabric["links"].as_array()?;
+        if links.is_empty() {
+            return None;
+        }
+        let focus = target.and_then(|c| links.iter().position(|l| l["id"] == c));
+        if self.priority != target {
+            self.priority = target;
+            self.turn = true;
+            self.repeats = 0;
+        }
+        if let Some(i) = focus {
+            if self.turn || links.len() == 1 {
+                self.turn = false;
+                let step = self.repeats.wrapping_mul(links.len()).wrapping_add(i);
+                self.repeats = self.repeats.wrapping_add(1);
+                return Plan::next(fabric, step);
+            }
+            self.turn = true;
+            if self.cursor % links.len() == i {
+                self.cursor = self.cursor.wrapping_add(1);
+            }
+        }
+        let step = self.cursor;
+        self.cursor = self.cursor.wrapping_add(1);
+        Plan::next(fabric, step)
+    }
+}
 #[derive(Default)]
 pub struct Nfs {
     last: BTreeMap<(String, String), (u64, u64)>,
@@ -141,6 +242,42 @@ fn rates(s: &str) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn focus_never_starves_other_cards() {
+        let links: Vec<_> = (0..8)
+            .map(|i| json!({"id":i,"cross":["0/1","0/2"],"crossUp":2}))
+            .collect();
+        let f = json!({"links":links});
+        let mut r = Rotation::default();
+        let ids: Vec<_> = (0..14).map(|_| r.choose(&f, Some(2)).unwrap().id).collect();
+        assert_eq!(ids, [2, 0, 2, 1, 2, 3, 2, 4, 2, 5, 2, 6, 2, 7]);
+        assert_eq!(r.choose(&f, Some(0)).unwrap().id, 0);
+        let set: std::collections::BTreeSet<_> =
+            (0..8).map(|_| r.choose(&f, None).unwrap().id).collect();
+        assert_eq!(set.len(), 8);
+        assert!(r.choose(&f, Some(255)).unwrap().id < 8);
+    }
+    #[test]
+    fn engine_columns_are_checked_and_missing_is_not_zero() {
+        let mut c = vec![json!({"id":2,"util":8}), json!({"id":0,"util":90})];
+        let h = "NpuID(Idx)    AI Core(%)    NPU Util(%)  AI Cube(%)";
+        merge_engines(&mut c, "unknown command\n2 0 2 90");
+        assert!(c[0]["aiCore"].is_null());
+        merge_engines(&mut c, &format!("{h}\n0 0 60 N/A\n2 43 74 69"));
+        assert_eq!(c[0]["aiCore"], 43);
+        assert_eq!(c[0]["aiCube"], 69);
+        assert_eq!(c[0]["util"], 8);
+        assert_eq!(c[1]["aiCore"], 0);
+        assert!(c[1]["aiCube"].is_null());
+        let mut twin = vec![json!({"id":3})];
+        merge_engines(
+            &mut twin,
+            "NpuID(Idx) ChipId(Idx) AI Core(%) NPU Util(%) AI Cube(%)\n3 0 10 20 30\n3 1 50 70 90",
+        );
+        assert!(twin[0]["aiCore"].is_null());
+        assert!(!command(false).contains("info watch"));
+        assert!(command(true).contains("info watch"));
+    }
     #[test]
     fn mount_io_needs_two_recent_non_decreasing_samples() {
         let mut n = Nfs::default();

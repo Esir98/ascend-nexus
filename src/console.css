@@ -76,7 +76,6 @@ body.actual{
 .r-rack>span{color:color-mix(in srgb,var(--c) 83%,white);font-size:.9rem;font-weight:550}
 .r-rack.linked b{color:#87edff;text-shadow:0 0 15px #42bfff9c}
 .r-rack.linked .hardware{transform:translateY(-3px) scale(1.055)}
-.r-rack i{right:0;top:1%;color:#ffc567;filter:drop-shadow(0 0 5px #ffc3645c)}
 .cells{display:flex;gap:3px;width:75%;max-width:6.2rem;height:5px;margin-top:.25rem}
 .cells em{flex:1;border-radius:1px;background:linear-gradient(90deg,var(--c) var(--load),color-mix(in srgb,var(--c) 23%,#06172b) var(--load));box-shadow:inset 0 0 0 1px #caeeff12}
 .cells em.alarm{background:#ff706a;box-shadow:0 0 6px #ff4b4480}

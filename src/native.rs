@@ -1,6 +1,6 @@
 use crate::{
     devices::{self, Result},
-    metrics, traffic,
+    faults, metrics, traffic,
 };
 use russh::{
     client,
@@ -171,8 +171,12 @@ struct Server {
     limits: crate::profiles::Limits,
     tasks: Slow,
     fabric: Slow,
+    fault_targets: faults::Targets,
+    faults: Slow,
     bandwidth: Slow,
-    rotation: usize,
+    id: u8,
+    rotation: traffic::Rotation,
+    ports: Vec<Value>,
     nfs: traffic::Nfs,
     diagnostics: crate::diagnostics::Window,
 }
@@ -185,16 +189,43 @@ impl Server {
             session: connect(id, &identity).await?,
             tasks: Slow::new(),
             fabric: Slow::new(),
+            fault_targets: Vec::new(),
+            faults: Slow::new(),
             bandwidth: Slow::new(),
-            rotation: 0,
+            id,
+            rotation: Default::default(),
+            ports: Vec::new(),
             nfs: traffic::Nfs::default(),
             diagnostics: Default::default(),
         })
     }
     async fn sample(&mut self, force: bool, full: bool) -> Result<String> {
-        let info = query(&self.session, traffic::FAST, 10).await?;
+        let mode = crate::observe::mode(self.id);
+        let info = query(&self.session, &traffic::command(mode.extended), 10).await?;
+        let (info, engines) = info.split_once("::ENGINES\n").unwrap_or((&info, ""));
         let (info, mounts) = info.split_once("::NFS\n").unwrap_or((&info, ""));
-        let (cards, active) = metrics::cards(info);
+        let (mut cards, active) = metrics::cards(info);
+        if mode.extended {
+            traffic::merge_engines(&mut cards, engines);
+        }
+        // Dropping Slow cancels any in-flight query from an earlier alarm.
+        let targets = faults::targets(&cards);
+        if targets != self.fault_targets {
+            self.fault_targets = targets;
+            self.faults = Slow::new();
+        }
+        if !self.fault_targets.is_empty() {
+            let session = self.session.clone();
+            let wanted = self.fault_targets.clone();
+            self.faults
+                .refresh(60, force, full, async move {
+                    query(&session, &faults::script(&wanted), 12)
+                        .await
+                        .map(|out| faults::parse(&out, &wanted, traffic::timestamp()))
+                        .unwrap_or_default()
+                })
+                .await;
+        }
         let s = self.session.clone();
         let t = self.session.clone();
         let ip = self.ip;
@@ -232,10 +263,24 @@ impl Server {
                 .map(|out| metrics::fabric(&out))
                 .unwrap_or_default()
         };
+        let old_fabric = if self
+            .fabric
+            .pending
+            .as_ref()
+            .is_some_and(|j| j.is_finished())
+        {
+            Some(self.fabric.value.clone())
+        } else {
+            None
+        };
         tokio::join!(
             self.tasks.refresh(10, force, full, jobs),
             self.fabric.refresh(60, force, full, topology)
         );
+        if old_fabric.as_ref().is_some_and(|v| v != &self.fabric.value) {
+            self.ports.clear();
+            self.bandwidth = Slow::new();
+        }
         let nfs = self.nfs.update(mounts, Instant::now());
         // Never block the 2 s card poll on a port query or queue a second one.
         if self
@@ -244,11 +289,8 @@ impl Server {
             .as_ref()
             .is_none_or(|j| j.is_finished())
         {
-            let plan = traffic::Plan::next(&self.fabric.value, self.rotation);
+            let plan = self.rotation.choose(&self.fabric.value, mode.focus);
             let session = self.session.clone();
-            if self.fabric.value.is_object() {
-                self.rotation = self.rotation.wrapping_add(1);
-            }
             self.bandwidth
                 .refresh(0, false, false, async move {
                     let Some(plan) = plan else { return Value::Null };
@@ -260,13 +302,33 @@ impl Server {
                 })
                 .await;
         }
+        let bw = &self.bandwidth.value;
+        let now = traffic::timestamp() as u64;
+        self.ports.retain(|p| {
+            p["at"]
+                .as_u64()
+                .is_some_and(|at| now >= at && now - at <= 120000)
+        });
+        if let Some(id) = bw["id"].as_u64().filter(|_| {
+            bw["at"]
+                .as_u64()
+                .is_some_and(|t| now >= t && now - t < 5500)
+        }) {
+            if let Some(prev) = self.ports.iter_mut().find(|p| p["id"] == id) {
+                if prev["at"] != bw["at"] {
+                    prev.clone_from(bw)
+                }
+            } else if self.ports.len() < 64 {
+                self.ports.push(bw.clone());
+            }
+        }
         let work = &self.tasks.value;
         self.diagnostics.limits = self.limits;
         let analysis = self
             .diagnostics
             .observe(traffic::timestamp() as u64, &cards, &live, work);
         Ok(json!({"cardReadable":!cards.is_empty(),"cards":cards,"analysis":analysis,"tasks":work["tasks"],"workAt":work["at"],"storage":work["storage"],"fabric":self.fabric.value,
-                  "bandwidth":self.bandwidth.value,"nfs":nfs}).to_string())
+                  "faults":self.faults.value,"bandwidth":bw,"portSamples":self.ports,"nfs":nfs}).to_string())
     }
 }
 
@@ -309,6 +371,7 @@ impl Pool {
                                     if matches!(result, Err("probe")) {
                                         if let Some(s) = &mut server {
                                             s.diagnostics = Default::default();
+                                            s.faults = Slow::new();
                                         }
                                     } else if result.is_err() {
                                         server = None

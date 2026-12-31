@@ -12,8 +12,22 @@ pub struct Window {
 }
 struct Sample {
     at: u64,
-    // Card id -> (utilisation, exclusive set of live sibling PIDs)
-    cards: BTreeMap<u32, (u32, Vec<u32>)>,
+    cards: BTreeMap<u32, Reading>,
+}
+const EXTRA: [&str; 2] = ["aiCore", "aiCube"];
+struct Reading {
+    util: u32,
+    // Only the NPU Util window and exclusive sibling PIDs drive alarms.
+    group: Vec<u32>,
+    extra: [Option<f64>; 2],
+}
+
+fn mean(sum: f64, samples: u32) -> f64 {
+    if sum == 0.0 {
+        0.0
+    } else {
+        ((sum * 10.0 / samples as f64).round() / 10.0).max(0.1)
+    }
 }
 
 fn workers(work: &Value, live: &Active) -> BTreeMap<u32, Vec<u32>> {
@@ -110,7 +124,16 @@ impl Window {
             .filter_map(|c| {
                 let id = c["id"].as_u64()? as u32;
                 let util = c["util"].as_u64()?;
-                (util <= 100).then(|| (id, (util as u32, groups.remove(&id).unwrap_or_default())))
+                (util <= 100).then(|| {
+                    let extra =
+                        EXTRA.map(|key| c[key].as_f64().filter(|v| (0.0..=100.0).contains(v)));
+                    let reading = Reading {
+                        util: util as u32,
+                        group: groups.remove(&id).unwrap_or_default(),
+                        extra,
+                    };
+                    (id, reading)
+                })
             })
             .collect();
         if self.samples.back().is_some_and(|s| now - s.at < 1000) {
@@ -124,28 +147,35 @@ impl Window {
             self.samples.pop_front();
         }
         let latest = self.samples.back().unwrap();
+        let oldest = self.samples.front().unwrap().at;
         let mut avg = BTreeMap::new();
+        let mut peak = BTreeMap::new();
+        let mut spans = BTreeMap::new();
+        let mut extras = EXTRA.map(|_| BTreeMap::new());
         let mut slow = vec![];
         let mut busy = vec![];
         let mut compared = 0;
-        for (&id, (_, group)) in &latest.cards {
-            let (mut total, mut n, mut start) = (0, 0, now);
+        for (&id, current) in &latest.cards {
+            let group = &current.group;
+            let (mut total, mut n, mut start, mut max) = (0, 0, now, 0);
             let (mut hits, mut count, mut refs, mut own, mut first) = (0, 0, 0, 0, now);
             for s in self.samples.iter().rev() {
-                let Some((v, g)) = s.cards.get(&id) else {
+                let Some(reading) = s.cards.get(&id) else {
                     break;
                 };
+                let v = reading.util;
                 n += 1;
                 total += v;
+                max = max.max(v);
                 start = s.at;
-                if group.is_empty() || g != group || n != count + 1 {
+                if group.is_empty() || &reading.group != group || n != count + 1 {
                     continue;
                 }
                 let mut peers: Vec<_> = s
                     .cards
                     .iter()
-                    .filter(|(other, (_, k))| **other != id && k == group)
-                    .map(|(_, (u, _))| *u)
+                    .filter(|(other, r)| **other != id && &r.group == group)
+                    .map(|(_, r)| r.util)
                     .collect();
                 if peers.len() < 2 {
                     continue;
@@ -156,16 +186,37 @@ impl Window {
                 refs += mid;
                 own += v;
                 first = s.at;
-                if mid >= self.limits.peer && *v <= mid / 2 {
+                if mid >= self.limits.peer && v <= mid / 2 {
                     hits += 1;
                 }
             }
-            let value = if total == 0 {
-                0.0
-            } else {
-                ((total as f64 * 10. / n as f64).round() / 10.).max(0.1)
-            };
-            avg.insert(id, value);
+            avg.insert(id, mean(total as f64, n));
+            peak.insert(id, max);
+            if start != oldest {
+                spans.insert(id, json!({"samples":n,"secs":(now-start)/1000}));
+            }
+            // A disabled or unavailable counter ends its own window. Never bridge
+            // a collection gap or fill it with a zero from another counter.
+            for (i, by_card) in extras.iter_mut().enumerate() {
+                if current.extra[i].is_none() {
+                    continue;
+                }
+                let (mut sum, mut high, mut size, mut from) = (0.0, 0.0_f64, 0, now);
+                for s in self.samples.iter().rev() {
+                    let Some(value) = s.cards.get(&id).and_then(|r| r.extra[i]) else {
+                        break;
+                    };
+                    sum += value;
+                    high = high.max(value);
+                    size += 1;
+                    from = s.at;
+                }
+                by_card.insert(
+                    id,
+                    json!({"avg":mean(sum,size),"peak":high,
+                    "samples":size,"secs":(now-from)/1000}),
+                );
+            }
             if n >= 10 && now - start >= 20000 && total >= self.limits.busy * n {
                 busy.push(id);
             }
@@ -176,8 +227,17 @@ impl Window {
                 }
             }
         }
-        json!({"avg":avg,"busy":busy,"slow":slow,"compared":compared,"queues":queues,
-            "secs":(now-self.samples.front().unwrap().at)/1000,"samples":self.samples.len()})
+        let mut analysis = json!({"avg":avg,"peak":peak,"busy":busy,"slow":slow,
+            "compared":compared,"queues":queues,"secs":(now-oldest)/1000,"samples":self.samples.len()});
+        if !spans.is_empty() {
+            analysis["spans"] = json!(spans);
+        }
+        for (key, values) in EXTRA.into_iter().zip(extras) {
+            if !values.is_empty() {
+                analysis[key] = json!(values);
+            }
+        }
+        analysis
     }
 }
 
@@ -227,5 +287,60 @@ mod tests {
         let x = frame(&mut w, 60000, 60000, 10, 10, 5);
         assert_eq!(x["samples"], 1);
         assert_eq!(x["busy"], json!([]));
+    }
+    #[test]
+    fn short_spikes_and_rolling_peaks() {
+        let mut w = Window::default();
+        let mut x = Value::Null;
+        for i in 0..15 {
+            let card = json!({"id":5,"util":if i == 0 {29} else {0},"aiCore":100});
+            x = w.observe(i * 2000, &[card], &Active::new(), &Value::Null);
+        }
+        assert_eq!(x["avg"]["5"], 1.9);
+        assert_eq!(x["peak"]["5"], 29);
+        assert_eq!(x["samples"], 15);
+        assert_eq!(x["secs"], 28);
+        assert_eq!(x["aiCore"]["5"]["avg"], 100.0);
+        assert!(x["aiCube"].is_null());
+        assert_eq!(x["busy"], json!([]));
+        let card = json!({"id":5,"util":0});
+        let edge = w.observe(30000, &[card.clone()], &Active::new(), &Value::Null);
+        assert_eq!(edge["peak"]["5"], 29);
+        assert!(edge["aiCore"].is_null());
+        let later = w.observe(32000, &[card], &Active::new(), &Value::Null);
+        assert_eq!(later["peak"]["5"], 0);
+        assert_eq!(later["avg"]["5"], 0.0);
+    }
+    #[test]
+    fn counters_keep_independent_windows_by_card() {
+        let mut w = Window::default();
+        let mut observe = |at, cards: &[Value]| w.observe(at, cards, &Active::new(), &Value::Null);
+        observe(1000, &[json!({"id":4,"util":94,"aiCore":63,"aiCube":0})]);
+        let x = observe(
+            3000,
+            &[
+                json!({"id":9,"util":4,"aiCore":100,"aiCube":-1}),
+                json!({"id":4,"util":92,"aiCube":12.2}),
+            ],
+        );
+        assert_eq!(x["spans"]["9"], json!({"samples":1,"secs":0}));
+        assert_eq!(x["peak"]["4"], 94);
+        assert_eq!(x["peak"]["9"], 4);
+        assert!(x["aiCore"]["4"].is_null());
+        assert!(x["aiCube"]["9"].is_null());
+        assert_eq!(
+            x["aiCube"]["4"],
+            json!({"avg":6.1,"peak":12.2,"samples":2,"secs":2})
+        );
+        let x = observe(5000, &[json!({"id":4,"util":93,"aiCore":0,"aiCube":101})]);
+        assert_eq!(
+            x["aiCore"]["4"],
+            json!({"avg":0.0,"peak":0.0,"samples":1,"secs":0})
+        );
+        assert!(x["aiCube"].is_null());
+        assert_eq!(x["avg"]["4"], 93.0);
+        let x = observe(12000, &[json!({"id":4,"util":10,"aiCore":50})]);
+        assert_eq!(x["peak"]["4"], 10);
+        assert_eq!(x["aiCore"]["4"]["samples"], 1);
     }
 }

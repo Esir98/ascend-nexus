@@ -141,13 +141,20 @@ function startReal(){
   function top(){
     return `<div class="kpis">${counters().map(([i,label,val,unit,c,note],idx)=>`<div class="kpi" style="--c:${c}"><div class="kpi-name">${icon(i)}${label}</div><div class="kpi-value"><strong>${val}</strong><span>${unit}</span></div><small>${note}</small><div class="meter">${gauge(idx)}</div></div>`).join('')}</div>`;
   }
+  function alertButton(h){
+    const cards=h.cards.filter(c=>c.health!=='OK');
+    const ports=h.eth>0&&h.up!==h.eth;
+    if(!cards.length&&!ports)return '';
+    const label=[cards.length?'NPU 卡 '+cards.map(c=>c.id).join('、')+' 健康告警':'',ports?'ETH 端口 '+h.up+'/'+h.eth+' UP':''].filter(Boolean).join(' · ');
+    const title=server(h.id)+' · '+label+'，查看告警详情';
+    return `<button class="r-alert ${cards.length?'r-alarm':'r-port-alert'}" data-alert="${cards.length?'npu':'eth'}" data-host="${h.id}" aria-haspopup="dialog" aria-label="${title}" title="${title}">${icon('warn')}${cards.length||''}</button>`;
+  }
   function machine(h){
-    const alarm=h.cards.filter(c=>c.health!=='OK');
-    const alert=h.eth>0&&h.up!==h.eth,service=h.procs.some(t=>t.role==='service'||t.role==='bench');
+    const service=h.procs.some(t=>t.role==='service'||t.role==='bench');
     const color=offline(h)?'#ff898e':!h.d||!h.d.tasks?'#677588':service?'#b184ff':h.procs.length?'#569eff':'#36d5b7';
     return `<button data-host="${h.id}" class="r-rack ${offline(h)?'down':''}" style="--c:${color}">
       ${rackSvg()}<b title="${server(h.id)} · ${addr(h.id)}">${server(h.id)}</b><span>${reading(h)}</span><div class="cells" style="grid-template-columns:repeat(${Math.max(1,h.cards.length)},1fr)">${cells(h)}</div>${op.badge(h)}
-      ${alarm.length?`<i class="r-alarm" title="NPU 卡 ${alarm.map(c=>c.id).join('、')} 健康告警">${icon('warn')} ${alarm.length}</i>`:alert?`<i title="ETH 端口 ${h.up}/${h.eth} UP">${icon('warn')}</i>`:''}</button>`;
+      </button>${alertButton(h)}`;
   }
   const net=createInterconnect({esc,short,uniq,machine});
   let locked='',portId='',zoom=1;
@@ -166,9 +173,41 @@ function startReal(){
   const bar=$('#replaybar');
   let selected=null,historyRows=[],replay=false,cursor=-1,loadSeq=0,refreshSeq=0,playing,seekTimer,sideKey='';
   const briefTime=t=>clockText(new Date(t));
+  // Only a visible real-data view requests extra probes. A lost tab expires
+  // without touching the saved inventory or keeping a remote session alive.
+  const tabId=globalThis.crypto.getRandomValues(new Uint32Array(1))[0];
+  let leaseKey='', lastLease=0, leaseTimer;
+  function observeView(stop=false){
+    if(!feed.observe||!local||cfg.version()<0)return;
+    const live=!stop&&!document.hidden&&document.body.classList.contains('actual')&&!replay&&updated&&!unavailable;
+    const extended=live&&section==='diagnostics'&&diagnosis.needsExtended();
+    const target=live&&section==='fleet'&&selected?.focus?[+selected.a,+selected.card]:null;
+    const body=JSON.stringify({tab:tabId,rev:cfg.version(),extended,target});
+    const next=extended||target?body:'';
+    if(leaseKey===next&&(!next||performance.now()-lastLease<4000))return;
+    lastLease=performance.now();leaseKey=next;
+    clearTimeout(leaseTimer);
+    if(next)leaseTimer=setTimeout(observeView,4400);
+    feed.observe(body)
+      .catch(()=>{if(next&&leaseKey===next)lastLease=-5000});
+  }
+  function chooseCard(id,focus){
+    if(!selected||selected.kind==='nfs')return;
+    selected.card=String(id);
+    selected.focus=!!(feed.observe&&focus&&!replay);
+    selected.focusAt=selected.focus?Date.now():0;
+    sideKey='';
+    updateSide();
+    if(replay)updateBar();
+    observeView();
+  }
   function inspectLink(edge){
     const {kind,a,b,leaf}=edge.dataset;
-    selected={kind,a,b,leaf};
+    const host=hosts.find(h=>h.id===+a);
+    const eligible=(host?.links||[]).filter(l=>kind==='ub'?l.cross.length:l.neighbors.some(n=>leaf.split(',').includes(n.chassis)));
+    const probed=host?.d?.bandwidth?.id;
+    const first=eligible.find(l=>l.id===probed)||eligible[0];
+    selected={kind,a,b,leaf,card:first?String(first.id):'',focus:false,focusAt:0};
     locked='';sideKey='';
     if(section!=='fleet')section='fleet';
     draw();
@@ -181,10 +220,17 @@ function startReal(){
     const s=selected, a=hosts.find(h=>h.id===+s.a),b=hosts.find(h=>h.id===+s.b);
     const stamp=replay||!local?snapshot.time:Date.now();
     const fresh=!local||replay||updated&&!busy&&!unavailable;
-    const key=[s.a,s.b,s.kind,s.leaf,a?.at,b?.at,a?.status,b?.status,historyRows.at(-1)?.at,fresh,stamp-a?.at>5500,stamp-a?.d?.bandwidth?.at>5500].join('|');
+    const key=[s.a,s.b,s.kind,s.leaf,s.card,s.focus,replay,a?.at,b?.at,a?.status,b?.status,historyRows.at(-1)?.at,fresh,stamp-a?.at>5500,stamp-a?.d?.bandwidth?.at>5500].join('|');
     if(key===sideKey&&side.firstChild)return;
     const pos=side.querySelector('.op-content')?.scrollTop||0;
-    side.innerHTML=op.inspector(s,hosts,historyRows,stamp,fresh);
+    const html=op.inspector(s,hosts,historyRows,stamp,fresh,replay);
+    if(side.firstElementChild&&sideKey){
+      patchTemplate.innerHTML=html;
+      const current=[...side.children],next=[...patchTemplate.content.children];
+      if(current.length===next.length)current.forEach((el,i)=>patchNode(el,next[i]));
+      else side.innerHTML=html;
+      patchTemplate.content.replaceChildren();
+    }else side.innerHTML=html;
     side.querySelector('.op-content').scrollTop=pos;
     sideKey=key;
     for(const e of main.querySelectorAll('.room .cable')){
@@ -201,11 +247,13 @@ function startReal(){
     el.textContent=msg;setTimeout(()=>{el.textContent='时间回溯'},3000);
   }
   async function loadIndex(open){
-    if(!local||replay)return;
+    if(feed.ended||!local||replay)return;
     const seq=++refreshSeq;
     try{
-      const rows=await historyFetch(0);
+      const after=historyRows.at(-1)?.at||0;
+      const delta=await feed.recent(after);
       if(seq!==refreshSeq||replay)return;
+      const rows=delta.reset?delta.rows:historyRows.filter(r=>r.at>=delta.first).concat(delta.rows);
       historyRows=rows;
       if(!rows.length){if(open)toast('等待首帧');return}
       if(open)enterReplay(rows.length-1);
@@ -219,8 +267,8 @@ function startReal(){
   function enterReplay(index){
     if(!historyRows[index])return;
     const rows=historyRows;
-    replay=true;refreshSeq++;bar.hidden=false;document.body.classList.add('reviewing');
-    $('#demo-toggle').disabled=true;
+    replay=true;if(selected){selected.focus=false;selected.focusAt=0}observeView();refreshSeq++;bar.hidden=false;document.body.classList.add('reviewing');
+    if($('#demo-toggle'))$('#demo-toggle').disabled=true;
     const opts=rows.map((r,i)=>r.events.map(v=>`<option value="${i}">${briefTime(r.at)}　${esc(v)}</option>`).join('')).join('');
     bar.innerHTML=`<b>历史回放</b><button id="run-replay" title="播放 / 暂停">▶</button>
        <span>${briefTime(rows[0].at)}</span><div class="seek"><div id="history-chart"></div><input aria-label="回放时间" type="range" min="0" max="${rows.length-1}" step="1" value="${index}"></div>
@@ -240,7 +288,7 @@ function startReal(){
     $('#seek-high').onclick=()=>extreme(true);
     seek(index);
   }
-  const values=()=>historyRows.map(r=>selected?op.value(r,selected):r.util);
+  const values=()=>selected?op.series(historyRows,selected):historyRows.map(r=>r.util);
   function extreme(max){
     const v=values(),ns=v.filter(Number.isFinite);
     if(!ns.length)return;
@@ -251,7 +299,7 @@ function startReal(){
     const row=historyRows[cursor],vs=values(),v=vs[cursor];
     bar.querySelector('time').textContent=briefTime(row.at)+' · '+(Number.isFinite(v)?v.toFixed(1)+(selected?' MB/s':'%'):'—');
     bar.querySelector('time').title=selected?'选中链路本端双向采样合计':'平均 NPU 利用率';
-    $('#history-chart').innerHTML=op.chart(historyRows,vs,cursor);
+    $('#history-chart').innerHTML=op.chart(historyRows,vs,cursor,selected);
     bar.querySelector('input').value=cursor;
     $('#seek-low').disabled=$('#seek-high').disabled=!vs.some(Number.isFinite);
   }
@@ -268,7 +316,8 @@ function startReal(){
   function resume(){
     stop();clearTimeout(seekTimer);loadSeq++;refreshSeq++;
     replay=false;cursor=-1;bar.hidden=true;document.body.classList.remove('reviewing');
-    $('#demo-toggle').disabled=false;revision=0;busy=true;updated=false;
+    if($('#demo-toggle'))$('#demo-toggle').disabled=false;
+    revision=0;busy=true;updated=false;
     draw();poll();if(selected)loadIndex(false);
   }
   main.addEventListener('keydown',e=>{
@@ -312,7 +361,7 @@ function startReal(){
           <div class="r-members">${members.map(chip).join('')}</div>`:'<p>当前样本未发现挂载关系</p>'}</div></section>
         <section class="panel">${head('box','服务与压测','tasks','查看全部')}
           <div class="r-summary scroll">${runs.length?runs.map(t=>`<button class="r-job" data-host="${t.id}">
-            <b>${server(t.id)} · ${esc(t.tool)} ${t.role==='candidate'?' · 疑似压测':esc(t.model)}</b>
+            <b>${server(t.id)} · ${op.phaseLabel(t)?op.phaseLabel(t)+' · ':''}${esc(t.tool)} ${t.role==='candidate'?' · 疑似压测':esc(t.model)}</b>
             <span>${icon('box')}${esc(owner(t))}${t.ports.length?' · '+portList(t.ports):''}</span></button>`).join(''):'<p>本次未识别到服务或压测入口进程</p>'}
             <p>推理服务 ${featured.filter(t=>t.role==='service').reduce((n,t)=>n+t.pids.length,0)}　·　压测 ${featured.filter(t=>t.role==='bench').reduce((n,t)=>n+t.pids.length,0)}</p>
           </div></section>
@@ -351,7 +400,7 @@ function startReal(){
   }
   function taskRows(list,detail=false){
     return table([...(detail?[]:['设备']),'用途','进程 / 模型','所在容器','卡号','端口','宿主机 PID'],list.map(t=>`<tr ${detail?'':'data-host="'+t.id+'"'}>
-      ${detail?'':'<td>'+chip(t.id)+'</td>'}<td>${tag(role(t),t.role==='other'?'':'blue')}</td>
+      ${detail?'':'<td>'+chip(t.id)+'</td>'}<td>${tag(role(t),t.role==='other'?'':'blue')}${op.phaseLabel(t)?'<small>'+op.phaseLabel(t)+'</small>':''}</td>
       <td>${esc(t.tool)}${t.model?'<small>'+esc(t.model)+'</small>':''}${t.role==='service'?'<small>链路优先级 '+esc(({unset:'未显式设置',unknown:'未读取'})[t.priority]||t.priority)+'</small>':''}</td>
       <td>${esc(owner(t))}</td><td>${t.npus.join(', ')||'—'}</td><td>${esc(t.port||'—')}</td>
       <td class="r-pids">${t.pids.join(', ')}</td></tr>`));
@@ -363,21 +412,56 @@ function startReal(){
       ${tasks.length?taskRows(tasks):'<p class="r-note">当前没有识别到运行中的任务。</p>'}
       ${unknown.length?`<p class="r-note">进程或容器采集不完整　${unknown.map(h=>chip(h.id)).join(' ')}</p>`:''}</section>`;
   }
-  function showHost(id){
+  function alertDetails(h,source){
+    const cards=h.cards.filter(c=>c.health!=='OK');
+    const ports=h.links.filter(l=>l.eth&&l.ethUp!==l.eth);
+    const detail=h.d?.faults;
+    const sections=[];
+    if(cards.length){
+      const stamp=detail?.at?'明细采集 '+briefTime(detail.at):'npu-smi';
+      sections.push(`<section class="rd-health">
+        <h3>${icon('warn')}NPU 健康告警 · ${cards.length} 张卡<small>${stamp}</small></h3>
+        ${cards.map(c=>{
+          const errors=detail?.cards?.[c.id]||[];
+          const body=errors.map(f=>`<div class="rd-event">
+            <strong>${esc(f.code)}</strong>${f.severity!=null?`<span>严重度 ${esc(f.severity)}</span>`:''}
+            ${f.info?`<p>${esc(f.info)}</p>`:''}</div>`).join('');
+          return `<article><b>卡 ${c.id}<small>${esc(c.health||'未知')}</small></b>
+            <div>${body||'暂未取得故障码'}</div></article>`;
+        }).join('')}</section>`);
+    }
+    if(ports.length){
+      sections.push(`<section class="rd-eth">
+        <h3>${icon('warn')}ETH 端口告警 · ${h.eth-h.up} 个 DOWN<small>${h.up} / ${h.eth} UP</small></h3>
+        ${ports.map(l=>{
+          const names=(l.down||[]).filter(x=>x.startsWith('ETH '));
+          return `<article><b>卡 ${l.id}</b><div>${names.length?esc(names.join('、'))+' DOWN':l.ethUp+' / '+l.eth+' UP，未取得端口号'}</div></article>`;
+        }).join('')}</section>`);
+    }
+    if(!sections.length&&source){
+      const known=source==='npu'?h.cards.length:h.eth;
+      sections.push(`<p>${known?'本次采样未见告警':'当前缺少采样，告警状态待确认'}</p>`);
+    }
+    return sections.length?`<div class="rd-alerts">${sections.join('')}</div>`:'';
+  }
+  function showHost(id,source=''){
     const h=hosts.find(x=>x.id===Number(id));
     if(!h){if(dialog.open)dialog.close();return}
-    const scroll=dialog.open?dialog.querySelector('.rd-scroll')?.scrollTop:0;
-    if(dialog.open&&dialog.dataset.host===String(id)&&dialog.dataset.stamp===String(h.at||h.status))return;
+    const sameHost=dialog.open&&dialog.dataset.host===String(id);
+    const sample=replay?'历史回放':unavailable||busy||!updated?'上次采样':'';
+    const stamp=[h.at,h.status,sample].join('|');
+    if(sameHost&&dialog.dataset.stamp===stamp)return;
+    if(!sameHost)dialog.dataset.alert=source;
     dialog.dataset.host=id;
-    dialog.dataset.stamp=h.at||h.status;
+    dialog.dataset.stamp=stamp;
     const work=tasks.filter(t=>t.id===h.id);
     const mounts=h.mounts.map(m=>esc(m.server+':'+m.path+' → '+addr(h.id)+':'+m.mount)+' ('+esc(m.mode)+')');
     const exports=stores.filter(s=>s.source===h).map(s=>'导出 '+esc(s.server+':'+s.path)+' → '+uniq(s.records.map(r=>esc(r.mount))).join('、')+' · '+uniq(s.records.map(r=>r.id)).length+' 台已挂载');
     const containers=h.d?.tasks?.containers||[];
     const line=(title,c)=>`<div class="rd-head">${title}</div><div class="rd-content">${c}</div>`;
-    dialog.innerHTML=`<div class="rd-top"><div><h2>${icon('servers')}${server(h.id)} ${tag((offline(h)?'离线 · ':'')+(status[h.status]||'未核实'),h.d?'green':'amber')}</h2><p>${addr(h.id)}　${human(h.at||snapshot.time)}</p></div>
+    const html=`<div class="rd-top"><div><h2>${icon('servers')}${server(h.id)} ${tag((offline(h)?'离线 · ':'')+(status[h.status]||'未核实'),h.d?'green':'amber')}</h2><p>${addr(h.id)}　${sample?sample+' · ':''}${human(h.at||snapshot.time)}</p></div>
       <button data-dismiss class="icon-button" aria-label="关闭详情">${icon('close')}</button></div>
-      <div class="rd-scroll scroll">${warning(h.id)}${h.d?`
+      <div class="rd-scroll scroll">${alertDetails(h,dialog.dataset.alert)}${warning(h.id)}${h.d?`
         ${!h.cards.length?'<p class="r-note">未读到卡指标，请核对 npu-smi、权限和输出格式。</p>':''}
         ${!h.links.length?'<p class="r-note">设备链路信息不可用，其余采样仍会更新。</p>':''}
         ${line('单卡实测　'+esc(h.cards[0]?.name||''),h.cards.length?table(['卡号','利用率','显存 (GB)','温度','功率','健康'],h.cards.map(c=>`<tr>
@@ -388,8 +472,13 @@ function startReal(){
         ${line('UB 与 UBoE　'+(h.mate?'UB 对端 '+server(h.mate):'对端未核实'),h.links.length?table(['卡号','UB UP','ETH UP','RoCE','设备 IP','UBoE 配置','交换机 / 端口'],h.links.map(l=>`<tr><td>${l.id}</td><td>${l.ub?l.ubUp+'/'+l.ub:'—'}</td><td>${l.eth?l.ethUp+'/'+l.eth:'—'}</td>
         <td>${esc(l.roce||'—')}</td><td>${esc(l.ip||'—')}</td><td>${l.clos?.length?esc(l.clos.join(' ')):'—'}</td><td>${l.neighbors.map(n=>esc((n.name||'Leaf')+' · '+short(n.chassis)+' / '+n.port)).concat((l.down||[]).map(x=>tag(x+' DOWN','amber'))).join('<br>')||'—'}</td></tr>`)):'未采集到端口信息')}`:
         '<p class="r-note">'+(h.status==='auth'?'自动刷新已暂停此设备的登录。请核对凭据组和服务端密码登录设置，再点击“检测设备”手动重试。':'本轮没有可用的卡、挂载、任务和链路数据。请检查网络和设备状态。')+'</p>'}</div>`;
+    if(sameHost){
+      patchTemplate.innerHTML=html;
+      patchNode(dialog.firstElementChild,patchTemplate.content.firstElementChild);
+      patchNode(dialog.lastElementChild,patchTemplate.content.lastElementChild);
+      patchTemplate.content.replaceChildren();
+    }else dialog.innerHTML=html;
     if(!dialog.open)dialog.showModal();
-    if(scroll)dialog.querySelector('.rd-scroll').scrollTop=scroll;
     dialog.querySelector('[data-dismiss]').onclick=()=>dialog.close();
   }
   function warning(id){
@@ -412,7 +501,7 @@ function startReal(){
       <div class="r-actions">${local&&cfg.cluster()?cfg.controls():""}${local?`<button id="history-open" class="real-btn">${icon('clock')}时间回溯</button>${feed.detect?`<button id="scan" class="r-primary" ${busy?'disabled':''}>${icon('radio')}${busy?'检测中…':'检测设备'}</button>`:''}`:
       '<button class="real-btn" id="open-service">如何重新检测</button>'}</div></div>
       ${section==='fleet'?top()+fleet():section==='business'?op.appFlow(hosts,diagnosis.notice(details)):section==='diagnostics'?diagnosis.view(details):section==='storage'?storage():section==='fabric'?links():taskPage()}
-      <div class="r-foot"><span>${icon('info')}${replay?'历史帧 · '+human(snapshot.time)+'　'+esc(historyRows[cursor]?.events.join(' · ')||''):(section==='fleet'&&!unavailable&&completed&&!paused.length?'点连线查看传输，单击机柜聚焦，双击查看端口。虚线表示推断或待核实。':note)}</span>
+      <div class="r-foot"><span>${icon('info')}${replay?'历史帧 · '+human(snapshot.time)+'　'+esc(historyRows[cursor]?.events.join(' · ')||''):(section==='fleet'&&!unavailable&&completed&&!paused.length?'点角标看告警，点连线看传输。单击机柜聚焦，双击看端口。虚线表示推断或待核实。':note)}</span>
       <span>${esc(cfg.cluster()?.name||"Ascend Nexus")}　·　${hosts.length} 台设备</span></div>`;
     main.querySelectorAll('.meter').forEach(syncGauge);
     if(!hosts.some(h=>String(h.id)===locked)||section!=='fleet')locked='';
@@ -424,6 +513,7 @@ function startReal(){
     main.querySelectorAll('.scroll').forEach((node,i)=>{
       if(scroll[i]) [node.scrollTop,node.scrollLeft]=scroll[i];
     });
+    observeView();
     if($('#manage-devices'))$('#manage-devices').disabled=busy||replay;
     if(local&&!replay)cfg.bind(main,hosts,groups,stores,busy);
     if($('#history-open'))$('#history-open').onclick=()=>loadIndex(true);
@@ -440,14 +530,37 @@ function startReal(){
   function tick(){
     const el=$('#cadence');
     if(!el)return;
+    feed.refreshBadge?.();
     const msg=unavailable?'等待恢复':busy?'正在连接':feed.hint||'卡指标 '+interval+'s · 服务 / NFS 10s · 链路 60s';
     if(el.textContent!==msg)el.textContent=msg;
   }
   const textOnly=(node,val)=>{if(node&&node.textContent!==String(val))node.textContent=val};
-  function paintMetrics(){
+  // Patch the diagnosis in place, keeping scroll, keyboard focus and the
+  // surrounding toolbar. Updated readings must not rebuild the whole screen.
+  function patchNode(current,next){
+    if(current.nodeType!==next.nodeType||current.nodeName!==next.nodeName){current.replaceWith(next);return}
+    if(current.nodeType===3){if(current.data!==next.data)current.data=next.data;return}
+    if(current.isEqualNode(next))return;
+    for(const {name} of [...current.attributes])if(!next.hasAttribute(name))current.removeAttribute(name);
+    for(const {name,value} of next.attributes)if(current.getAttribute(name)!==value)current.setAttribute(name,value);
+    const children=[...next.childNodes];
+    children.forEach((n,i)=>{
+      const el=current.childNodes[i];if(el)patchNode(el,n);else current.append(n);
+    });
+    while(current.childNodes.length>children.length)current.lastChild.remove();
+  }
+  const patchTemplate=document.createElement('template');
+  function paintDiagnostics(){
+    const panel=main.querySelector('.dx-page');
+    if(!panel){draw();return}
+    patchTemplate.innerHTML=diagnosis.view(report());
+    patchNode(panel,patchTemplate.content.firstElementChild);
+    patchTemplate.content.replaceChildren();
+  }
+  function paintMetrics(changed=null){
     textOnly(main.querySelector('.r-clock time'),human(snapshot.time));
     if(Date.now()-lastDiagnostic>=1500){
-      if(section==='diagnostics'){draw();return}
+      if(section==='diagnostics'){paintDiagnostics();return}
       report();
     }
     if(section!=='fleet')return;
@@ -458,6 +571,7 @@ function startReal(){
       syncGauge(node.querySelector('.meter'),i);
     });
     for(const h of hosts){
+      if(changed&&!changed.has(h.id))continue;
       const rack=main.querySelector('.r-rack[data-host="'+h.id+'"]');
       if(!rack)continue;
       textOnly(rack.querySelector(':scope>span'),reading(h));
@@ -465,12 +579,12 @@ function startReal(){
     }
   }
   // Keep the racks, tool buttons and scroll positions intact between structural changes.
-  function structure(){
-    return JSON.stringify(hosts.map(h=>[h.id,h.status,h.cards.length,h.cards.filter(c=>c.health!=='OK').map(c=>c.id),h.f,h.d?.storage?.mounts,h.d?.storage?.exports,h.procs.map(t=>[t.pid,t.container,t.role,t.stage,t.port,t.model,t.tool]),section==='business'?h.d?.workAt:op.badge(h)]));
+  function structure(changed){
+    return JSON.stringify(hosts.filter(h=>!changed||changed.has(h.id)).map(h=>[h.id,h.status,h.cards.length,h.cards.filter(c=>c.health!=='OK').map(c=>c.id),h.f,h.d?.storage?.mounts,h.d?.storage?.exports,h.procs.map(t=>[t.pid,t.container,t.role,t.stage,t.port,t.model,t.tool,t.phase]),section==='business'?h.d?.workAt:op.badge(h)]));
   }
   function applyRows(context){
     const changed=cfg.accept(context); const rows=cfg.rows();
-    if(changed){selected=null;locked=portId="";zoom=1;if(dialog.open)dialog.close();}
+    if(changed){refreshSeq++;historyRows=[];selected=null;locked=portId="";zoom=1;if(dialog.open)dialog.close();}
     const previous=snapshot.hosts;
     snapshot={...snapshot,hosts:rows.map(r=>(r.known&&previous.find(h=>h.id===r.id&&h.status!=='pending'))||{id:r.id,status:r.known?'new':'pending'})};
     prepare();
@@ -478,29 +592,48 @@ function startReal(){
   }
   window.inventoryChanged=rows=>{snapshot={time:0,hosts:[]};selected=null;locked=portId="";zoom=1;revision=0;updated=false;historyRows=[];applyRows(rows);draw()};
   async function poll(){
-    if(polling||replay)return;
-    if(feed.simulated&&document.hidden){clearTimeout(timer);timer=setTimeout(poll,3000);return}
+    if(feed.ended||polling||replay)return;
+    if(document.hidden&&!manual){clearTimeout(timer);timer=setTimeout(poll,4000);return}
     polling=true;
     clearTimeout(timer);
     try{
-      const state=await feed.state(revision);
+      const requested=revision;
+      const state=await feed.state(requested);
       if(replay||state.rows?.rev<cfg.version())return;
+      feed.shareStatus?.(state.shareUntil,state.sharePending,state.shareVaultError);
       const error=state.failed?'采集进程异常 · 仅显示历史记录':'';
       const active=manual||state.busy;
       let redraw=updated!==state.fresh||busy!==active||unavailable!==error||saved!==state.saved;
       busy=active;updated=state.fresh;saved=state.saved;unavailable=error;
 
       interval=state.interval;
+      let changed=null;
+      if(state.delta){
+        if(!snapshot.hosts.length||revision!==requested){
+          revision=0;return;
+        }
+        const byId=new Map(state.delta.hosts.map(h=>[h.id,h]));
+        const merged=snapshot.hosts.map(prev=>byId.get(prev.id)||prev);
+        if(!state.delta.hosts.every(h=>merged.includes(h))){revision=0;return}
+        state.snapshot={time:state.delta.time,hosts:merged};
+        changed=new Set(byId.keys());
+      }
       if(state.snapshot){
-        const old=redraw?null:structure();
+        const full=!changed;
+        const old=redraw||section==='diagnostics'?null:structure(changed);
         snapshot=state.snapshot;
-        applyRows(state.rows);
+        if(full)applyRows(state.rows);
+        else{
+          prepare();
+          if(dialog.open&&dialog.dataset.host&&changed.has(+dialog.dataset.host))showHost(dialog.dataset.host);
+        }
         revision=state.revision;
-        if(old!==structure()||cfg.changed)redraw=true;
-        if(!redraw)paintMetrics();
+        if(full&&cfg.changed||old!==null&&old!==structure(changed))redraw=true;
+        if(!redraw)paintMetrics(changed);
       }
       if(!state.snapshot&&Date.now()-lastDiagnostic>=2000){
-        if(section==='diagnostics'||(section==='business'&&main.querySelector('.dx-jump')))redraw=true;
+        if(section==='diagnostics')paintDiagnostics();
+        else if(section==='business'&&main.querySelector('.dx-jump'))redraw=true;
         else report();
       }
       if(redraw)draw();else {tick();if(state.snapshot)syncFlow()}
@@ -510,12 +643,12 @@ function startReal(){
         if(dot&&!dot.getAnimations().length)dot.animate([{opacity:.45},{opacity:1}],{duration:320});
       }
     }catch{
-      if(replay)return;
+      if(replay||feed.ended)return;
       const message=feed.error||'检测端离线 · 仅显示历史记录，请启动 EXE';
       if(unavailable!==message){busy=false;unavailable=message;draw()}
     }finally{
       polling=false;
-      timer=setTimeout(poll,unavailable?2500:document.hidden?3000:feed.interval||400);
+      if(!feed.ended)timer=setTimeout(poll,unavailable?2500:document.hidden?4000:feed.interval||600);
     }
   }
   async function scan(){
@@ -533,10 +666,14 @@ function startReal(){
     $('#demo-toggle').textContent=feed.simulated?(real?'压测沙盘':'返回模拟机房'):(real?'进入演示':'退出模拟演示');
     hidePop();
     if(real){draw();return}
-    syncFlow();drawMetrics();drawTicker();go('overview');
+    observeView();syncFlow();drawMetrics();drawTicker();go('overview');
   }
   document.addEventListener('click',e=>{
     if(e.target.closest('dialog'))return;
+    if(diagnosis.handle(e.target)){paintDiagnostics();observeView();return}
+    const card=e.target.closest('[data-link-card]');
+    if(card){chooseCard(card.dataset.linkCard,true);return}
+    if(selected&&e.target.closest('[data-link-auto]')){chooseCard(selected.card,false);return}
     const edge=e.target.closest('.cable');
     if(edge){inspectLink(edge);return}
     const jump=e.target.closest('[data-seek]');
@@ -544,6 +681,8 @@ function startReal(){
     if(e.target.closest('[data-op=close]')){selected=null;draw();return}
     const ports=e.target.closest('[data-ports]');
     if(ports){openPorts(ports.dataset.ports);return}
+    const alert=e.target.closest('.room [data-alert]');
+    if(alert){showHost(alert.dataset.host,alert.dataset.alert);return}
     const rack=e.target.closest('.room .r-rack');
     if(rack){
       const id=rack.dataset.host;
@@ -620,13 +759,14 @@ function startReal(){
   main.addEventListener('focusin',e=>highlight(e.target));
   main.addEventListener('focusout',()=>highlight(null));
   if($('#manage-devices'))$('#manage-devices').onclick=local?()=>window.manageDevices():how;
-  $('#demo-toggle').onclick=()=>switchView(document.body.classList.contains('actual')?'demo':'real');
+  if($('#demo-toggle'))$('#demo-toggle').onclick=()=>switchView(document.body.classList.contains('actual')?'demo':'real');
   prepare();
   draw();
   if(local){
     poll();
 
-    document.addEventListener('visibilitychange',()=>{syncFlow();if(!document.hidden)poll()});
+    document.addEventListener('visibilitychange',()=>{observeView();syncFlow();if(!document.hidden)poll()});
+    window.addEventListener('pagehide',()=>observeView(true));
     // Expire motion even if no new revision arrives.
     setInterval(()=>{if(!replay&&!document.hidden&&(selected||main.querySelector('[data-rate],.pulse[data-pace]:not([data-pace=""])')))syncFlow()},1000);
   }

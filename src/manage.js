@@ -14,7 +14,7 @@
    version:()=>ctx.rev,cluster:()=>ctx.cluster,rows:()=>ctx.rows,node:id=>nodes.get(+id),
    name:id=>nodes.get(+id)?.name||'Server '+id,address:id=>nodes.get(+id)?.host||'—',
    limits:()=>ctx.cluster?.limits||defaults,
-   controls:()=>`<button class="real-btn" id="nx-cluster" title="切换或创建集群">${icon('servers')}<span>${esc(ctx.cluster.name)}</span> ⌄</button><button class="real-btn" id="nx-layout">编辑布局</button>`,
+   controls:()=>`<button class="real-btn" id="nx-cluster" title="切换或创建集群">${icon('servers')}<span>${esc(ctx.cluster.name)}</span> ⌄</button><button class="real-btn" id="nx-layout">编辑布局</button><button class="real-btn" id="nx-share">局域网共享</button>`,
    bind(main,hosts,groups,stores,busy){
      live=hosts;
      const button=main.querySelector('#nx-cluster'),layout=main.querySelector('#nx-layout');
